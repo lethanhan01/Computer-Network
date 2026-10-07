@@ -6,8 +6,7 @@
 
 #include "account.h"
 
-Account* load_accounts(const char *filepath)
-{
+Account* load_accounts(const char *filepath) {
     FILE *file = fopen(filepath, "r");
     if (!file) {
         return NULL;
@@ -43,8 +42,7 @@ Account* load_accounts(const char *filepath)
     return head;
 }
 
-int save_accounts(const char *filepath, const Account *head)
-{
+int save_accounts(const char *filepath, const Account *head) {
     FILE *file = fopen(filepath, "w");
     if (!file) {
         return 0;
@@ -60,8 +58,7 @@ int save_accounts(const char *filepath, const Account *head)
     return 1;
 }
 
-Account* find_account(Account *head, const char *username)
-{
+Account* find_account(Account *head, const char *username) {
     if (!head || !username) {
         return NULL;
     }
@@ -75,8 +72,7 @@ Account* find_account(Account *head, const char *username)
     return NULL;
 }
 
-int update_account_status(const char *filepath, Account *head, const char *username, int new_status)
-{
+int update_account_status(const char *filepath, Account *head, const char *username, int new_status) {
     Account *acc = find_account(head, username);
     if (!acc) {
         return 0;
@@ -85,8 +81,7 @@ int update_account_status(const char *filepath, Account *head, const char *usern
     return save_accounts(filepath, head);
 }
 
-void free_accounts(Account *head)
-{
+void free_accounts(Account *head) {
     Account *curr = head;
     while (curr) {
         Account *temp = curr->next;

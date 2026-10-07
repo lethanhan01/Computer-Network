@@ -8,7 +8,7 @@ MSSV = 20235631
 ZIP_NAME = $(NAME)_$(MSSV)_HW5.zip
 
 COMMON_OBJS = protocol.o
-SERVER_OBJS = server.o account.o sha256.o $(COMMON_OBJS)
+SERVER_OBJS = server.o account.o $(COMMON_OBJS)
 CLIENT_OBJS = client.o $(COMMON_OBJS)
 
 all: server client

@@ -76,4 +76,12 @@ int is_alphanumeric_str(const char *str);
  */
 int are_sockaddrs_equal(const struct sockaddr_in *addr_a, const struct sockaddr_in *addr_b);
 
+/**
+ * @brief Tính toán mã băm SHA-256 cho chuỗi ký tự bằng tiện ích hệ thống sha256sum.
+ * 
+ * @param[in] str Chuỗi ký tự đầu vào (chỉ gồm [a-zA-Z0-9]).
+ * @param[out] output_hex Bộ đệm tối thiểu 65 bytes nhận chuỗi hexa 64 ký tự viết thường và null.
+ */
+void sha256_hash_string(const char *str, char output_hex[65]);
+
 #endif /* PROTOCOL_H */

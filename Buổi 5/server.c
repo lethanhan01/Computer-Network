@@ -17,9 +17,10 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
+#include <time.h>
+
 #include "protocol.h"
 #include "account.h"
-#include "sha256.h"
 
 #define MAX_SESSIONS 32
 
@@ -36,6 +37,7 @@ typedef struct {
     int active;                     /* 1 = slot đang được sử dụng, 0 = trống */
     SessionState state;             /* Trạng thái hiện tại của phiên */
     char username[MAX_USER_LEN];    /* Username đang đăng nhập hoặc đã xác thực */
+    time_t last_active;             /* Thời điểm hoạt động gần nhất để dọn dẹp LRU */
 } ClientSession;
 
 static int g_server_sock = -1;
@@ -43,8 +45,7 @@ static int g_server_sock = -1;
 /**
  * @brief Xử lý tín hiệu SIGINT (Ctrl+C) để đóng socket và thoát an toàn.
  */
-static void handle_signal(int sig)
-{
+static void handle_signal(int sig) {
     (void)sig;
     printf("\n[Server] Shutting down UDP server...\n");
     if (g_server_sock >= 0) {
@@ -54,8 +55,7 @@ static void handle_signal(int sig)
     exit(0);
 }
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     /* Kiểm tra tham số dòng lệnh */
     if (argc != 2) {
         fprintf(stderr, "Usage: %s <PortNumber>\n", argv[0]);
@@ -145,20 +145,31 @@ int main(int argc, char *argv[])
             for (int i = 0; i < MAX_SESSIONS; i++) {
                 if (!sessions[i].active) {
                     session_idx = i;
-                    sessions[i].active = 1;
-                    sessions[i].address = client_addr;
-                    sessions[i].state = STATE_WAIT_USER;
-                    sessions[i].username[0] = '\0';
                     break;
                 }
             }
+
+            /* Nếu đầy toàn bộ slot, tái sử dụng phiên có thời gian nhàn rỗi lâu nhất (LRU eviction) */
+            if (session_idx == -1) {
+                int oldest_idx = 0;
+                time_t oldest_time = sessions[0].last_active;
+                for (int i = 1; i < MAX_SESSIONS; i++) {
+                    if (sessions[i].last_active < oldest_time) {
+                        oldest_time = sessions[i].last_active;
+                        oldest_idx = i;
+                    }
+                }
+                session_idx = oldest_idx;
+            }
+
+            sessions[session_idx].active = 1;
+            sessions[session_idx].address = client_addr;
+            sessions[session_idx].state = STATE_WAIT_USER;
+            sessions[session_idx].username[0] = '\0';
         }
 
-        if (session_idx == -1) {
-            /* Hết slot phiên */
-            continue;
-        }
-
+        /* Cập nhật thời điểm hoạt động của phiên */
+        sessions[session_idx].last_active = time(NULL);
         ClientSession *session = &sessions[session_idx];
 
         /* Máy trạng thái xử lý logic phiên */

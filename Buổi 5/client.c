@@ -18,8 +18,7 @@
 
 #include "protocol.h"
 
-int main(int argc, char *argv[])
-{
+int main(int argc, char *argv[]) {
     /* Kiểm tra số lượng tham số dòng lệnh */
     if (argc != 3) {
         fprintf(stderr, "Usage: %s <IPAddress> <PortNumber>\n", argv[0]);
@@ -46,6 +45,14 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    /* Thiết lập thời gian chờ nhận gói tin (5 giây) để tránh treo vô hạn */
+    struct timeval timeout;
+    timeout.tv_sec = 5;
+    timeout.tv_usec = 0;
+    if (setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
+        perror("Error setting socket timeout");
+    }
+
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
@@ -69,6 +76,11 @@ int main(int argc, char *argv[])
         }
         trim_crlf(send_buf);
 
+        /* Nếu người dùng ấn Enter ngay, tiếp tục nhắc nhập lại */
+        if (strlen(send_buf) == 0) {
+            continue;
+        }
+
         /* Gửi username */
         sendto(client_sock, send_buf, strlen(send_buf), 0,
                (struct sockaddr *)&server_addr, addr_len);
@@ -77,11 +89,23 @@ int main(int argc, char *argv[])
         int n = recvfrom(client_sock, recv_buf, BUFFER_SIZE - 1, 0,
                          (struct sockaddr *)&server_addr, &addr_len);
         if (n < 0) {
-            perror("Error receiving from server");
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                fprintf(stderr, "Error receiving from server: Request timed out.\n");
+            } else {
+                perror("Error receiving from server");
+            }
             close(client_sock);
             return EXIT_FAILURE;
         }
         recv_buf[n] = '\0';
+        trim_crlf(recv_buf);
+
+        /* Kiểm tra phản hồi có đúng là yêu cầu mật khẩu không */
+        if (strcmp(recv_buf, MSG_INSERT_PASSWORD) != 0) {
+            printf("%s\n", recv_buf);
+            fflush(stdout);
+            continue;
+        }
 
         printf("password: ");
         fflush(stdout);
@@ -100,7 +124,11 @@ int main(int argc, char *argv[])
         n = recvfrom(client_sock, recv_buf, BUFFER_SIZE - 1, 0,
                      (struct sockaddr *)&server_addr, &addr_len);
         if (n < 0) {
-            perror("Error receiving auth response");
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                fprintf(stderr, "Error receiving auth response: Request timed out.\n");
+            } else {
+                perror("Error receiving auth response");
+            }
             close(client_sock);
             return EXIT_FAILURE;
         }
@@ -156,7 +184,11 @@ int main(int argc, char *argv[])
         int n = recvfrom(client_sock, recv_buf, BUFFER_SIZE - 1, 0,
                          (struct sockaddr *)&server_addr, &addr_len);
         if (n < 0) {
-            perror("Error receiving hash response");
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                fprintf(stderr, "Error receiving hash response: Request timed out.\n");
+            } else {
+                perror("Error receiving hash response");
+            }
             break;
         }
         recv_buf[n] = '\0';
