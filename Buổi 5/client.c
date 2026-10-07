@@ -100,10 +100,12 @@ int main(int argc, char *argv[]) {
         recv_buf[n] = '\0';
         trim_crlf(recv_buf);
 
+        /* Hiển thị phản hồi từ Server (thông điệp "Insert password") */
+        printf("%s\n", recv_buf);
+        fflush(stdout);
+
         /* Kiểm tra phản hồi có đúng là yêu cầu mật khẩu không */
         if (strcmp(recv_buf, MSG_INSERT_PASSWORD) != 0) {
-            printf("%s\n", recv_buf);
-            fflush(stdout);
             continue;
         }
 

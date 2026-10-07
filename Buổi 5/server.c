@@ -182,35 +182,70 @@ int main(int argc, char *argv[]) {
             session->username[copy_len] = '\0';
             session->state = STATE_WAIT_PASS;
 
+            printf("[Server] [%s:%d] Client submitted username: '%s' -> Sending '%s'\n",
+                   inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                   session->username, MSG_INSERT_PASSWORD);
+            fflush(stdout);
+
             sendto(server_sock, MSG_INSERT_PASSWORD, strlen(MSG_INSERT_PASSWORD), 0,
                    (struct sockaddr *)&client_addr, sin_size);
         } else if (session->state == STATE_WAIT_PASS) {
             Account *acc = find_account(account_list, session->username);
             if (!acc) {
-                /* Tài khoản không tồn tại */
+                /* Trường hợp 1.5: Tài khoản không tồn tại */
+                printf("[Server] [%s:%d] Account '%s' not found in database -> Sending '%s'\n",
+                       inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                       session->username, MSG_NOT_OK);
+                fflush(stdout);
+
                 session->state = STATE_WAIT_USER;
                 sendto(server_sock, MSG_NOT_OK, strlen(MSG_NOT_OK), 0,
                        (struct sockaddr *)&client_addr, sin_size);
             } else if (acc->status == STATUS_BLOCKED) {
-                /* Tài khoản bị khóa hoặc chưa kích hoạt */
+                /* Trường hợp 1.4: Tài khoản bị khóa hoặc chưa kích hoạt */
+                printf("[Server] [%s:%d] Account '%s' is blocked/inactive (status = 0) -> Sending '%s'\n",
+                       inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                       session->username, MSG_ACCOUNT_NOT_READY);
+                fflush(stdout);
+
                 session->state = STATE_WAIT_USER;
                 sendto(server_sock, MSG_ACCOUNT_NOT_READY, strlen(MSG_ACCOUNT_NOT_READY), 0,
                        (struct sockaddr *)&client_addr, sin_size);
             } else if (strcmp(acc->password, buff) == 0) {
+                /* Trường hợp 1.1: Đăng nhập đúng */
                 acc->failed_attempts = 0;
                 session->state = STATE_LOGGED_IN;
+
+                printf("[Server] [%s:%d] Account '%s' login SUCCESSFUL -> Sending '%s'\n",
+                       inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                       session->username, MSG_OK);
+                fflush(stdout);
+
                 sendto(server_sock, MSG_OK, strlen(MSG_OK), 0,
                        (struct sockaddr *)&client_addr, sin_size);
             } else {
-                /* Sai mật khẩu */
+                /* Trường hợp 1.2 & 1.3: Sai mật khẩu */
                 acc->failed_attempts++;
                 if (acc->failed_attempts >= MAX_FAILED_ATTEMPTS) {
+                    /* Trường hợp 1.3: Đạt ngưỡng sai 3 lần liên tiếp -> Khóa tài khoản */
                     acc->status = STATUS_BLOCKED;
                     save_accounts(DEFAULT_ACCOUNT_FILE, account_list);
                     session->state = STATE_WAIT_USER;
+
+                    printf("[Server] [%s:%d] Account '%s' failed password 3 times consecutive -> BLOCKED and saved to %s -> Sending '%s'\n",
+                           inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                           session->username, DEFAULT_ACCOUNT_FILE, MSG_ACCOUNT_BLOCKED);
+                    fflush(stdout);
+
                     sendto(server_sock, MSG_ACCOUNT_BLOCKED, strlen(MSG_ACCOUNT_BLOCKED), 0,
                            (struct sockaddr *)&client_addr, sin_size);
                 } else {
+                    /* Trường hợp 1.2: Sai mật khẩu lần 1 hoặc 2 */
+                    printf("[Server] [%s:%d] Account '%s' wrong password (attempt %d/%d) -> Sending '%s'\n",
+                           inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                           session->username, acc->failed_attempts, MAX_FAILED_ATTEMPTS, MSG_NOT_OK);
+                    fflush(stdout);
+
                     session->state = STATE_WAIT_USER;
                     sendto(server_sock, MSG_NOT_OK, strlen(MSG_NOT_OK), 0,
                            (struct sockaddr *)&client_addr, sin_size);
@@ -220,6 +255,12 @@ int main(int argc, char *argv[]) {
             if (strcmp(buff, CMD_BYE) == 0 || strlen(buff) == 0) {
                 char bye_msg[BUFFER_SIZE];
                 snprintf(bye_msg, sizeof(bye_msg), "%s%s", MSG_GOODBYE_PREFIX, session->username);
+
+                printf("[Server] [%s:%d] User '%s' requested logout -> Sending '%s'\n",
+                       inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                       session->username, bye_msg);
+                fflush(stdout);
+
                 sendto(server_sock, bye_msg, strlen(bye_msg), 0,
                        (struct sockaddr *)&client_addr, sin_size);
 
@@ -227,11 +268,22 @@ int main(int argc, char *argv[]) {
                 session->state = STATE_WAIT_USER;
                 session->username[0] = '\0';
             } else if (!is_alphanumeric_str(buff)) {
+                printf("[Server] [%s:%d] User '%s' sent string with invalid characters -> Sending '%s'\n",
+                       inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                       session->username, MSG_ERROR);
+                fflush(stdout);
+
                 sendto(server_sock, MSG_ERROR, strlen(MSG_ERROR), 0,
                        (struct sockaddr *)&client_addr, sin_size);
             } else {
                 char hex_hash[65];
                 sha256_hash_string(buff, hex_hash);
+
+                printf("[Server] [%s:%d] User '%s' hashed '%s' -> SHA256: %s\n",
+                       inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port),
+                       session->username, buff, hex_hash);
+                fflush(stdout);
+
                 sendto(server_sock, hex_hash, strlen(hex_hash), 0,
                        (struct sockaddr *)&client_addr, sin_size);
             }
