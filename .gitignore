@@ -1,0 +1,66 @@
+# ==============================================================================
+# Git Ignore - IT4062: Lập Trình Mạng (Computer Network)
+# ==============================================================================
+
+# Compiled Object files
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled Dynamic & Static libraries
+*.so
+*.dylib
+*.dll
+*.a
+*.lib
+
+# Executables & Binaries generated during compilation
+server
+client
+tcp_server
+tcp_client
+udp_server
+udp_client
+main
+resolver
+crawler
+*.out
+*.exe
+*.app
+
+# Whitelist: Giữ lại các binary mẫu và công cụ chấm điểm do giảng viên cung cấp
+!*_sample
+!grade_hw*
+!grade_hw*.sh
+
+# Archives & Submissions (Tránh commit các gói nộp bài tự tạo)
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+
+# Runtime & Temporary Data Files
+received_files/
+*.log
+*.tmp
+*.temp
+
+# Python cache & Testing artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# IDE & Editor configurations
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
