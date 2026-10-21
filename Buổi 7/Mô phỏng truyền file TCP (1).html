@@ -1,0 +1,531 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Mô phỏng truyền file TCP</title>
+<style>
+/* Nền trắng cố định. Sân khấu ngang (client trái, server phải); ô chunk, bộ đệm và nhật ký ở dưới. */
+:root{
+  --bg:#ffffff; --panel:#f6f7f9; --ink:#14191f; --muted:#5b6573; --line:#d5dae1;
+  --client:#2456d3; --server:#17735f; --loss:#c2570c; --bad:#b42318; --probe:#7a4fd6;
+  --font:"Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+body{
+  margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 var(--font);
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-block:20px;
+}
+.wrap{max-width:1040px;margin:0 auto;display:flex;flex-direction:column;gap:18px;min-width:0}
+header h1{font-size:clamp(24px,4vw,34px);margin:0;line-height:1.2;text-wrap:balance}
+.eyebrow{font:600 12px/1 var(--font);letter-spacing:.12em;text-transform:uppercase;color:var(--client);margin:0 0 8px}
+.sub{color:var(--muted);margin:8px 0 0}
+button,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:8px 14px;cursor:pointer}
+button:hover,select:hover{border-color:var(--muted)}
+button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,select:focus-visible{outline:2px solid var(--client);outline-offset:2px}
+.scen{display:flex;flex-wrap:wrap;gap:8px}
+.note{color:var(--muted);margin:0;font-size:14px;min-height:1.5em}
+.stage{position:relative;height:360px;border:1px solid var(--line);border-radius:14px;background:var(--bg);overflow:hidden;min-width:0}
+.actor{position:absolute;top:10px;transform:translateX(-50%);font-weight:700;font-size:13px;padding:6px 14px;border-radius:8px;color:#fff;z-index:2}
+.actor.c{left:8%;background:var(--client)}
+.actor.s{left:92%;background:var(--server)}
+.rail{position:absolute;top:48px;bottom:84px;width:2px;background:var(--line);transform:translateX(-50%)}
+.rail.c{left:8%}.rail.s{left:92%}
+#flights{position:absolute;inset:0;pointer-events:none}
+.pkt{position:absolute;transform:translate(-50%,-50%);font:600 12px/1 var(--mono);padding:6px 9px;border-radius:999px;background:var(--client);color:#fff;white-space:nowrap;box-shadow:0 2px 8px rgba(20,25,31,.18)}
+.pkt.sc{background:var(--server)}
+.pkt.probe{background:var(--probe)}
+.pkt.bad{background:var(--bad)}
+.pkt.dup{background:var(--loss)}
+.pkt.retx{background:var(--loss);outline:2px dashed var(--loss);outline-offset:3px}
+.x{position:absolute;transform:translate(-50%,-50%);color:var(--loss);font:700 22px/1 var(--font)}
+.caption{position:absolute;left:0;right:0;bottom:0;height:72px;margin:0;display:flex;align-items:center;padding:0 18px;font-size:16px;border-top:1px solid var(--line);background:var(--panel);text-wrap:balance;z-index:3}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--muted);margin:0}
+.sw{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.panels{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:760px){.panels{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;min-width:0}
+.card h2{font-size:15px;margin:0 0 12px}
+.chunks{display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:6px}
+.cell{aspect-ratio:1;display:grid;place-items:center;border-radius:8px;font:600 13px var(--mono);border:1.5px solid var(--line);color:var(--muted);background:var(--bg);min-width:0}
+.cell.sent{border-color:var(--client);color:var(--client)}
+.cell.ok{background:var(--server);border-color:var(--server);color:#fff}
+.cell.lost{border-color:var(--loss);color:var(--loss);border-style:dashed}
+.cell.retx{border-color:var(--loss);background:var(--loss);color:#fff}
+.buf{display:grid;gap:6px;margin-bottom:14px}
+.slot{aspect-ratio:1.4;display:grid;place-items:center;border:1.5px dashed var(--line);border-radius:8px;font:600 12px var(--mono);color:var(--muted);background:var(--bg);min-width:0}
+.slot.full{border-style:solid;border-color:var(--server);background:#dcefe9;color:var(--ink)}
+#vars{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0}
+#vars div{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}
+#vars dt{font-size:12px;color:var(--muted)}
+#vars dd{margin:2px 0 0;font:600 18px var(--mono)}
+.ctrl{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.ctrl .grp{display:flex;gap:8px;flex-wrap:wrap}
+#prog{flex:1;min-width:120px;height:8px;accent-color:var(--client)}
+.log{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:14px}
+.log li{display:flex;gap:10px;padding:6px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line);min-width:0}
+.log time{font:600 12px var(--mono);color:var(--muted);min-width:52px;padding-top:2px}
+.log li.warn{box-shadow:inset 3px 0 0 var(--loss)}
+.log li.bad{box-shadow:inset 3px 0 0 var(--bad)}
+.log li.ok{box-shadow:inset 3px 0 0 var(--server)}
+@media (prefers-reduced-motion:reduce){.pkt{transition:none}}
+</style>
+
+<main class="wrap">
+  <header>
+    <p class="eyebrow">IT4062 · HW7</p>
+    <h1>Một lượt truyền file qua TCP</h1>
+    <p class="sub">Chọn kịch bản, rồi phát hoặc đi từng bước để xem chunk đi, ACK quay về và điều gì xảy ra khi có lỗi.</p>
+  </header>
+
+  <nav class="scen" aria-label="Kịch bản">
+    <button data-sc="normal" aria-pressed="true">Bình thường</button>
+    <button data-sc="dup" aria-pressed="false">Mất gói → ACK trùng</button>
+    <button data-sc="rto" aria-pressed="false">Mất chunk cuối → RTO</button>
+    <button data-sc="crc" aria-pressed="false">Hỏng CRC32</button>
+    <button data-sc="probe" aria-pressed="false">PROBE khi cửa sổ 0</button>
+    <button data-sc="window" aria-pressed="false">Mất ACK mở cửa sổ</button>
+  </nav>
+  <p class="note" id="note"></p>
+
+  <section class="stage" aria-label="Sơ đồ truyền">
+    <div class="rail c"></div><div class="rail s"></div>
+    <div class="actor c">Client</div>
+    <div class="actor s">Server</div>
+    <div id="flights"></div>
+    <p class="caption" id="caption" aria-live="polite"></p>
+  </section>
+
+  <p class="legend">
+    <span><span class="sw" style="background:var(--client)"></span>Client gửi</span>
+    <span><span class="sw" style="background:var(--server)"></span>Server gửi</span>
+    <span><span class="sw" style="background:var(--loss)"></span>ACK trùng, gửi lại, hoặc bị mất</span>
+    <span><span class="sw" style="background:var(--bad)"></span>CRC sai</span>
+    <span><span class="sw" style="background:var(--probe)"></span>PROBE</span>
+    <span>✕ gói bị mất trên đường</span>
+  </p>
+
+  <section class="panels">
+    <div class="card">
+      <h2>File gửi đi (ô là chunk)</h2>
+      <div class="chunks" id="chunks"></div>
+      <p class="legend" style="margin-top:12px">
+        <span><span class="sw" style="background:var(--client)"></span>đã gửi</span>
+        <span><span class="sw" style="background:var(--server)"></span>đã ACK</span>
+        <span><span class="sw" style="background:var(--loss)"></span>mất/gửi lại</span>
+      </p>
+    </div>
+    <div class="card">
+      <h2>Bộ đệm server</h2>
+      <div class="buf" id="buf"></div>
+      <dl id="vars"></dl>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="ctrl">
+      <div class="grp">
+        <button id="back" type="button" aria-label="Lùi một bước">◀ Lùi</button>
+        <button id="play" type="button">Phát</button>
+        <button id="fwd" type="button" aria-label="Tiến một bước">Tiến ▶</button>
+        <button id="stop" type="button" aria-label="Dừng và về đầu">■ Dừng</button>
+      </div>
+      <label>Tốc độ
+        <select id="speed">
+          <option value="0.1">0,1×</option>
+          <option value="0.2">0,2×</option>
+          <option value="0.5">0,5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+      </label>
+      <progress id="prog" max="1" value="0"></progress>
+    </div>
+    <h2 style="font-size:15px;margin:18px 0 10px">Nhật ký</h2>
+    <ol class="log" id="log"></ol>
+  </section>
+</main>
+
+<script>
+(function(){
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const LANE = {ctl:14, data:36, ack:56, probe:72};   // vị trí dọc (%) của từng làn
+  const POS  = {cs:[8,92], sc:[92,8]};               // hoành độ đầu và cuối (%)
+  const RT = 600;                                     // thời gian một chiều (ms)
+
+  // ---------- Bộ dựng kịch bản: sinh danh sách sự kiện theo thời gian ----------
+  function build(sc){
+    const EVS = [];
+    const a = {
+      pkt:(t,dir,label,lane,o={}) => EVS.push({t,k:'pkt',dir,label,lane,dur:o.dur||RT,lost:!!o.lost,cls:o.cls||''}),
+      fx:(t,f) => EVS.push({t,k:'fx',f}),
+      cap:(t,text) => EVS.push({t,k:'fx',f:s=>{s.caption=text;}}),
+      log:(t,text,cls='') => EVS.push({t,k:'fx',f:s=>{s.logs.push({t,text,cls});}}),
+      chunk:(t,i,st) => EVS.push({t,k:'fx',f:s=>{s.chunks[i]=st;}}),
+      store:(t,i) => EVS.push({t,k:'fx',f:s=>{s.buf[i%s.B]=i; s.rcv.add(i); while(s.rcv.has(s.exp)) s.exp++;}}),
+      drainOne:(t) => EVS.push({t,k:'fx',f:s=>{ if(s.next<s.exp){ const k=s.next%s.B; if(s.buf[k]===s.next) s.buf[k]=null; s.next++; } }}),
+      flush:(t) => EVS.push({t,k:'fx',f:s=>{ while(s.next<s.exp){ const k=s.next%s.B; if(s.buf[k]===s.next) s.buf[k]=null; s.next++; } }}),
+      ackArr:(t,seq,wnd) => EVS.push({t,k:'fx',f:s=>{ for(let j=0;j<seq && j<s.total;j++) if(s.chunks[j]!=='ok') s.chunks[j]='ok'; s.cwnd=wnd; }}),
+    };
+    sc.run(a, sc);
+    EVS.sort((x,y)=>x.t-y.t);
+    const end = Math.max(...EVS.map(e=>e.t+(e.dur||0))) + 800;
+    return {EVS, end};
+  }
+
+  // Kịch bản chung cho bốn trường hợp: normal, dup, rto, crc
+  function transfer(a, sc, mode){
+    const total=sc.total, B=sc.B, GAP=300, T0=1200;
+    const lostIdx = mode==='rto' ? total-1 : (mode==='normal' ? -1 : 2);
+    const T = i => T0 + i*GAP;
+    const rcv = new Set();
+    const seqNow = () => { let k=0; while(rcv.has(k)) k++; return k; };
+    const wndNow = seq => B - [...rcv].filter(x=>x>=seq).length;
+
+    a.pkt(0,'cs','FBEGIN · kích thước, tên','ctl');
+    a.log(0,'Client gửi FBEGIN: kích thước và tên file.');
+    a.cap(0,'Client báo cho server kích thước và tên file.');
+    a.pkt(600,'sc',`ACK 0 · wnd ${B}`,'ack');
+    a.log(600,`Server tạo file, công bố cửa sổ ${B} ô.`);
+    a.ackArr(1200,0,B);
+    if(mode==='normal') a.cap(T0,'Client gửi DATA liên tiếp trong cửa sổ, mỗi chunk 4 KB.');
+
+    for(let i=0;i<total;i++){
+      const t = T(i);
+      if(i===lostIdx && mode!=='crc'){
+        a.pkt(t,'cs',`DATA ${i}`,'data',{lost:true});
+        a.chunk(t,i,'lost');
+        a.log(t,`Chunk ${i} bị mất trên đường.`,'warn');
+        if(mode==='dup') a.cap(t,`Chunk ${i} bị mất trên đường. Client vẫn gửi tiếp chunk ${i+1}, ${i+2}, ${i+3}.`);
+        if(mode==='rto') a.cap(t,'Chunk cuối bị mất. Không có ACK nào tới nên client chờ RTO.');
+        continue;
+      }
+      if(i===lostIdx && mode==='crc'){
+        a.pkt(t,'cs',`DATA ${i}`,'data',{cls:'bad'});
+        a.chunk(t,i,'sent');
+        a.log(t+RT,`Chunk ${i}: CRC32 sai, server bỏ khung, không ACK.`,'bad');
+        a.cap(t+RT,`Chunk ${i} đến nơi nhưng sai CRC32. Server bỏ khung, không gửi ACK.`);
+        continue;
+      }
+      a.pkt(t,'cs',`DATA ${i}`,'data');
+      a.chunk(t,i,'sent');
+      const A = t+RT;
+      rcv.add(i);
+      a.store(A,i);
+      const seq = seqNow();
+      const wnd = wndNow(seq);
+      const isDup = (i>lostIdx && mode!=='rto' && mode!=='normal' && seq===lostIdx);
+      a.pkt(A,'sc',`ACK ${seq} · wnd ${wnd}`,'ack',{cls:isDup?'dup':''});
+      a.log(A, isDup ? `Server nhận chunk ${i} nhưng vẫn báo ACK ${seq}: chunk ${seq} còn thiếu.`
+                     : `Server nhận chunk ${i} → ACK ${seq}.`, isDup?'warn':'');
+      a.ackArr(A+RT, seq, wnd);
+      a.flush(A+200);
+    }
+
+    const lastT = T(total-1);
+    let tDone;
+    if(mode==='dup' || mode==='crc'){
+      const tr = lastT + 2*RT;   // ACK trùng thứ ba đến client
+      a.log(tr,`Client nhận 3 ACK trùng → gửi lại chunk ${lostIdx} ngay, không chờ RTO.`,'warn');
+      a.cap(tr,'Ba ACK trùng cùng báo chunk 2 còn thiếu: client gửi lại ngay.');
+      a.pkt(tr,'cs',`DATA ${lostIdx} · gửi lại`,'data',{cls:'retx'});
+      a.chunk(tr,lostIdx,'retx');
+      rcv.add(lostIdx);
+      a.store(tr+RT,lostIdx);
+      a.flush(tr+RT+200);
+      a.pkt(tr+RT,'sc',`ACK ${total} · wnd ${B}`,'ack');
+      a.log(tr+RT,`Server ghi đủ ${total} chunk → ACK ${total}.`,'ok');
+      a.ackArr(tr+2*RT,total,B);
+      tDone = tr+2*RT+200;
+    } else if(mode==='rto'){
+      const r1 = lastT + 200;   // RTO đầu tiên 200 ms
+      a.log(r1,'Hết RTO 200 ms → gửi lại chunk cuối. Lần này cũng mất.','warn');
+      a.cap(r1,'Hết RTO 200 ms: gửi lại chunk cuối. Lần này cũng bị mất.');
+      a.pkt(r1,'cs',`DATA ${lostIdx} · gửi lại`,'data',{lost:true,cls:'retx'});
+      a.chunk(r1,lostIdx,'retx');
+      const r2 = r1 + 400;      // RTO nhân đôi thành 400 ms
+      a.log(r2,'RTO nhân đôi thành 400 ms → gửi lại lần ba. Lần này thành công.','warn');
+      a.cap(r2,'RTO nhân đôi thành 400 ms và gửi lại lần ba. Lần này thành công.');
+      a.pkt(r2,'cs',`DATA ${lostIdx} · gửi lại`,'data',{cls:'retx'});
+      rcv.add(lostIdx);
+      a.store(r2+RT,lostIdx);
+      a.flush(r2+RT+200);
+      a.pkt(r2+RT,'sc',`ACK ${total} · wnd ${B}`,'ack');
+      a.log(r2+RT,`Server ghi đủ ${total} chunk → ACK ${total}.`,'ok');
+      a.ackArr(r2+2*RT,total,B);
+      tDone = r2+2*RT+200;
+    } else {
+      tDone = lastT + 2*RT + 200;
+    }
+    finish(a,tDone,total);
+  }
+
+  // Kết thúc: FEND, FMD5 và so khớp MD5
+  function finish(a,t,total){
+    a.pkt(t,'cs',`FEND · ${total} chunk`,'ctl');
+    a.log(t,'Client gửi FEND: mọi chunk đã được ACK.');
+    a.pkt(t+600,'sc','FMD5 · MD5 toàn file','ctl');
+    a.log(t+600,'Server ghi nốt bộ đệm, tính MD5 và gửi về.');
+    a.log(t+1200,'Client so MD5 với bản tự băm: khớp. File toàn vẹn.','ok');
+    a.cap(t+1200,'Hoàn tất: MD5 khớp, file nhận được giống hệt file gốc.');
+  }
+
+  // Kịch bản PROBE: bộ đệm 2 ô đầy, client hỏi lại bằng PROBE đến khi server ghi xong
+  function probeScen(a){
+    const B=2;
+    a.pkt(0,'cs','FBEGIN','ctl');
+    a.log(0,'Client gửi FBEGIN.');
+    a.pkt(600,'sc',`ACK 0 · wnd ${B}`,'ack');
+    a.log(600,`Server công bố cửa sổ ${B} ô.`);
+    a.ackArr(1200,0,B);
+    // Hai chunk đầu đến và lấp đầy bộ đệm; đĩa đang bận nên chưa ghi
+    a.pkt(1200,'cs','DATA 0','data'); a.chunk(1200,0,'sent'); a.store(1800,0);
+    a.pkt(1800,'sc','ACK 1 · wnd 1','ack'); a.ackArr(2400,1,1);
+    a.pkt(1500,'cs','DATA 1','data'); a.chunk(1500,1,'sent'); a.store(2100,1);
+    a.pkt(2100,'sc','ACK 2 · wnd 0','ack'); a.ackArr(2700,2,0);
+    a.log(2100,'Bộ đệm đầy (2/2), đĩa đang bận. Server báo wnd = 0.','warn');
+    a.cap(2700,'Client thấy wnd = 0 nên dừng gửi DATA. Không còn ACK nào đang bay.');
+    // Chu kỳ PROBE: 200 ms sau khi thấy wnd = 0, rồi mỗi 200 ms một lần
+    a.pkt(2900,'cs','PROBE','probe');
+    a.log(2900,'Hết 200 ms, client gửi PROBE #1.');
+    a.cap(2900,'Client gửi PROBE #1 để hỏi lại cửa sổ.');
+    a.pkt(3500,'sc','ACK 2 · wnd 0','ack');
+    a.log(3500,'Server vẫn đầy → trả ACK hiện tại, wnd = 0.','warn');
+    a.ackArr(4100,2,0);
+    a.pkt(4300,'cs','PROBE','probe');
+    a.log(4300,'Vẫn wnd = 0 → PROBE #2 sau 200 ms.');
+    a.cap(4300,'PROBE #2: server vẫn chưa ghi xong, cửa sổ vẫn bằng 0.');
+    a.pkt(4900,'sc','ACK 2 · wnd 0','ack');
+    a.ackArr(5500,2,0);
+    // Đĩa ghi xong hai chunk, bộ đệm trống
+    a.drainOne(5000); a.log(5000,'Ghi xong chunk 0 xuống đĩa. Một ô trống.','ok');
+    a.drainOne(5300); a.log(5300,'Ghi xong chunk 1 xuống đĩa. Bộ đệm trống hoàn toàn.','ok');
+    a.pkt(5700,'cs','PROBE','probe');
+    a.log(5700,'Client gửi PROBE #3.');
+    a.cap(5700,'PROBE #3 đến khi bộ đệm đã trống.');
+    a.pkt(6300,'sc',`ACK 2 · wnd ${B}`,'ack');
+    a.log(6300,`Server trả ACK hiện tại: wnd = ${B}.`,'ok');
+    a.ackArr(6900,2,B);
+    a.log(6900,'Client thấy wnd > 0, tiếp tục gửi DATA.','ok');
+    a.cap(6900,'Cửa sổ đã mở: client gửi tiếp chunk 2 và 3.');
+    // Gửi nốt hai chunk còn lại
+    a.pkt(6900,'cs','DATA 2','data'); a.chunk(6900,2,'sent'); a.store(7500,2);
+    a.pkt(7500,'sc','ACK 3 · wnd 1','ack'); a.ackArr(8100,3,1);
+    a.pkt(7200,'cs','DATA 3','data'); a.chunk(7200,3,'sent'); a.store(7800,3);
+    a.pkt(7800,'sc','ACK 4 · wnd 0','ack'); a.ackArr(8400,4,0);
+    a.drainOne(7900); a.drainOne(8200);
+    finish(a,8400+200,4);
+  }
+
+  // Kịch bản mất ACK mở cửa sổ: bộ đệm 3 ô, ghi đĩa chậm, ACK mở cửa sổ bị mất
+  function windowScen(a){
+    a.pkt(0,'cs','FBEGIN','ctl');
+    a.log(0,'Client gửi FBEGIN.');
+    a.pkt(600,'sc','ACK 0 · wnd 3','ack');
+    a.log(600,'Server công bố cửa sổ 3 ô.');
+    a.cap(600,'Cửa sổ 3 ô: client chỉ gửi tối đa 3 chunk chưa được ACK.');
+    a.ackArr(1200,0,3);
+    for(let i=0;i<3;i++){
+      const t = 1200 + i*300, A = t+RT;
+      a.pkt(t,'cs',`DATA ${i}`,'data');
+      a.chunk(t,i,'sent');
+      a.store(A,i);
+      a.pkt(A,'sc',`ACK ${i+1} · wnd ${2-i}`,'ack');
+      a.ackArr(A+RT,i+1,2-i);
+    }
+    a.log(2400,'Bộ đệm đầy (3/3). Server báo wnd = 0.','warn');
+    a.cap(2400,'Bộ đệm đầy: server báo wnd = 0 và client dừng gửi.');
+    a.drainOne(2800);
+    a.log(2800,'Ghi xong chunk 0. ACK mở cửa sổ bị mất trên đường.','warn');
+    a.pkt(2800,'sc','ACK 3 · wnd 1','ack',{lost:true});
+    a.cap(2800,'ACK mở cửa sổ bị mất. Client vẫn tin cửa sổ đang bằng 0.');
+    a.drainOne(3100);
+    a.log(3100,'Ghi xong chunk 1.');
+    a.drainOne(3400);
+    a.log(3400,'Ghi xong chunk 2. Bộ đệm đã trống.');
+    a.pkt(3200,'cs','PROBE','probe');
+    a.log(3200,'Client gửi PROBE để hỏi lại cửa sổ.');
+    a.cap(3200,'Hết 200 ms, client gửi PROBE để hỏi lại cửa sổ.');
+    a.pkt(3800,'sc','ACK 3 · wnd 3','ack');
+    a.log(3800,'Server trả ACK hiện tại: wnd = 3.');
+    a.ackArr(4400,3,3);
+    a.log(4400,'Client biết cửa sổ đã mở, tiếp tục gửi.','ok');
+    a.cap(4400,'Client biết cửa sổ đã mở và tiếp tục gửi chunk 3.');
+    for(let i=3;i<8;i++){
+      const t = 4400 + (i-3)*700, A = t+RT;
+      a.pkt(t,'cs',`DATA ${i}`,'data');
+      a.chunk(t,i,'sent');
+      a.store(A,i);
+      a.drainOne(A+300);
+      a.pkt(A,'sc',`ACK ${i+1} · wnd 2`,'ack');
+      a.ackArr(A+RT,i+1,2);
+    }
+    finish(a,4400+5*700+2*RT+200,8);
+  }
+
+  const SCEN = {
+    normal:{name:'Bình thường', total:6, B:8, note:'Không mất gói. Mỗi chunk đến đúng thứ tự được ACK ngay.', run:(a,sc)=>transfer(a,sc,'normal')},
+    dup:   {name:'Mất gói → ACK trùng', total:6, B:8, note:'Chunk 2 mất. Ba ACK trùng báo chỗ thiếu, client gửi lại ngay mà không chờ RTO.', run:(a,sc)=>transfer(a,sc,'dup')},
+    rto:   {name:'Mất chunk cuối → RTO', total:6, B:8, note:'Chunk cuối mất, không có ACK trùng nào. Client chờ RTO; lần gửi lại đầu cũng mất nên RTO nhân đôi.', run:(a,sc)=>transfer(a,sc,'rto')},
+    crc:   {name:'Hỏng CRC32', total:6, B:8, note:'Chunk 2 đến nơi nhưng sai CRC32. Server bỏ khung im lặng, nên client thấy giống như mất gói.', run:(a,sc)=>transfer(a,sc,'crc')},
+    probe: {name:'PROBE khi cửa sổ 0', total:4, B:2, note:'Bộ đệm đầy nên wnd = 0. Client gửi PROBE mỗi 200 ms; khi server ghi xong, PROBE nhận được wnd > 0 và client gửi tiếp.', run:(a)=>probeScen(a)},
+    window:{name:'Mất ACK mở cửa sổ', total:8, B:3, note:'Đĩa ghi chậm làm bộ đệm đầy. ACK mở cửa sổ bị mất, client dùng PROBE để hỏi lại.', run:(a)=>windowScen(a)},
+  };
+
+  // ---------- Trạng thái và vòng lặp ----------
+  let S=null, EV=[], idx=0, t=0, END=1, playing=false, speed=1, flights=[], raf=0, lastTs=0, key='normal';
+
+  function freshState(sc){
+    return {total:sc.total, B:sc.B, chunks:Array(sc.total).fill('todo'), buf:Array(sc.B).fill(null),
+            rcv:new Set(), exp:0, next:0, cwnd:sc.B, logs:[], caption:''};
+  }
+
+  // Dựng lại trạng thái bằng cách áp dụng count sự kiện đầu tiên, rồi đặt đồng hồ tại time
+  function seek(count, time){
+    S = freshState(SCEN[key]);
+    for(let i=0;i<count;i++){ const e=EV[i]; if(e.k==='fx') e.f(S); }
+    idx = count; t = time;
+    flights = EV.slice(0,count)
+      .filter(e => e.k==='pkt' && t-e.t >= 0 && t-e.t <= e.dur+400)
+      .map(e => ({dir:e.dir,label:e.label,lane:e.lane,dur:e.dur,start:e.t,lost:e.lost,cls:e.cls}));
+    renderAll();
+  }
+
+  function reset(k){
+    key = k;
+    const b = build(SCEN[k]);
+    EV = b.EVS; END = b.end;
+    document.querySelectorAll('button[data-sc]').forEach(btn=>btn.setAttribute('aria-pressed', String(btn.dataset.sc===k)));
+    $('#note').textContent = SCEN[k].note;
+    playing=false; lastTs=0;
+    seek(0,0);
+  }
+
+  function play(){
+    if(idx>=EV.length && t>=END) seek(0,0);
+    playing=true; lastTs=0;
+    if(!raf) raf=requestAnimationFrame(frame);
+    sync();
+  }
+
+  function pause(){ playing=false; sync(); }
+
+  // Tiến: đến thời điểm của sự kiện kế tiếp (gộp mọi sự kiện cùng thời điểm)
+  function stepFwd(){
+    pause();
+    if(idx>=EV.length) return;
+    const nt = EV[idx].t;
+    let c = idx;
+    while(c<EV.length && EV[c].t===nt) c++;
+    seek(c, nt);
+  }
+
+  // Lùi: về thời điểm trước đó
+  function stepBack(){
+    pause();
+    if(idx===0) return;
+    const cur = EV[idx-1].t;
+    let c = idx-1;
+    while(c>0 && EV[c-1].t===cur) c--;     // c: sự kiện đầu tiên của thời điểm hiện tại
+    if(c===0){ seek(0,0); return; }
+    const prevT = EV[c-1].t;
+    let c2 = c;
+    while(c2>0 && EV[c2-1].t===prevT) c2--;
+    seek(c, prevT);
+  }
+
+  function sync(){
+    const done = idx>=EV.length && t>=END;
+    $('#play').textContent = playing ? 'Tạm dừng' : (done ? 'Phát lại' : 'Phát');
+    $('#back').disabled = idx===0;
+    $('#fwd').disabled = idx>=EV.length;
+  }
+
+  function frame(ts){
+    raf=0;
+    if(!lastTs) lastTs=ts;
+    const dt = Math.min(ts-lastTs, 100); lastTs = ts;
+    if(playing) t += dt*speed;
+    let changed=false;
+    while(idx<EV.length && EV[idx].t<=t){
+      const e = EV[idx++]; changed=true;
+      if(e.k==='pkt') flights.push({dir:e.dir,label:e.label,lane:e.lane,dur:e.dur,start:e.t,lost:e.lost,cls:e.cls});
+      else e.f(S);
+    }
+    flights = flights.filter(f => t - f.start <= f.dur + 400);
+    renderFlights();
+    if(changed) drawPanels();
+    $('#prog').value = Math.min(t/END, 1);
+    if(idx>=EV.length && t>=END && flights.length===0) playing=false;
+    sync();
+    if(playing) raf = requestAnimationFrame(frame);
+    else lastTs = 0;
+  }
+
+  function renderFlights(){
+    $('#flights').innerHTML = flights.map(fl => {
+      const p = Math.max(0,(t-fl.start)/fl.dur);
+      const [a,b] = POS[fl.dir];
+      const y = LANE[fl.lane];
+      if(fl.lost){
+        const x = a + (b-a)*0.5;
+        if(p < 0.5){
+          const x2 = a + (b-a)*p;
+          return `<div class="pkt ${fl.dir} ${fl.cls}" style="left:${x2}%;top:${y}%">${esc(fl.label)}</div>`;
+        }
+        const op = Math.max(0, 1-(p-0.5)*2);
+        return `<div class="x" style="left:${x}%;top:${y}%;opacity:${op}">✕</div>`;
+      }
+      if(p > 1) return '';
+      const x = a + (b-a)*p;
+      const cls = `pkt ${fl.dir==='cs'?'cs':'sc'}${fl.cls?' '+fl.cls:''}${fl.lane==='probe'?' probe':''}`;
+      return `<div class="${cls}" style="left:${x}%;top:${y}%">${esc(fl.label)}</div>`;
+    }).join('');
+  }
+
+  function drawPanels(){
+    $('#caption').textContent = S.caption;
+    $('#chunks').innerHTML = S.chunks.map((st,i)=>`<div class="cell ${st}" title="Chunk ${i}">${i}</div>`).join('');
+    $('#buf').style.gridTemplateColumns = `repeat(${S.B},1fr)`;
+    $('#buf').innerHTML = S.buf.map(v => `<div class="slot${v!==null?' full':''}">${v!==null?'#'+v:'trống'}</div>`).join('');
+    const occ = S.buf.filter(v=>v!==null).length;
+    $('#vars').innerHTML = [
+      ['Chunk đầu còn thiếu', S.exp],
+      ['Đã ghi xuống đĩa đến', S.next],
+      ['Ô trống trên server', S.B-occ],
+      ['Client biết wnd', S.cwnd],
+    ].map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
+    $('#log').innerHTML = S.logs.slice(-9).reverse().map(l =>
+      `<li class="${l.cls}"><time>${(l.t/1000).toFixed(1)} s</time><span>${esc(l.text)}</span></li>`).join('');
+  }
+
+  function renderAll(){
+    drawPanels();
+    renderFlights();
+    $('#prog').value = Math.min(t/END, 1);
+    sync();
+  }
+
+  // ---------- Điều khiển ----------
+  $('#play').addEventListener('click', ()=> playing ? pause() : play());
+  $('#stop').addEventListener('click', ()=>{ pause(); seek(0,0); });
+  $('#fwd').addEventListener('click', stepFwd);
+  $('#back').addEventListener('click', stepBack);
+  $('#speed').addEventListener('change', e => { speed = parseFloat(e.target.value) || 1; });
+  document.querySelectorAll('button[data-sc]').forEach(b => b.addEventListener('click', ()=>{ reset(b.dataset.sc); play(); }));
+  document.addEventListener('keydown', e => {
+    if(e.target.tagName==='SELECT') return;
+    if(e.key===' '){ e.preventDefault(); playing ? pause() : play(); }
+    else if(e.key==='ArrowRight') stepFwd();
+    else if(e.key==='ArrowLeft') stepBack();
+  });
+
+  reset('normal');
+  setTimeout(play, 400);
+})();
+</script>
+
+</body></html>
