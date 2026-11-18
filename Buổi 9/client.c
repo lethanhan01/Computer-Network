@@ -15,14 +15,13 @@ static void handle_mode_1(int client_socket) {
         if (fgets(input_str, sizeof(input_str), stdin) == NULL) {
             break;
         }
-
         trim_crlf(input_str);
         size_t input_len = strlen(input_str);
         if (input_len == 0) {
             break;
         }
 
-        /* Dong khung STR <len>\n giup server nhan dien dung ranh gioi xau tren TCP */
+        /* Dong khung STR <len>\n giup server nhan dien ranh gioi xau tren TCP */
         char header[STR_HEADER_MAX];
         snprintf(header, sizeof(header), "STR %zu\n", input_len);
         if (send_all(client_socket, header, strlen(header)) < 0 ||
@@ -36,16 +35,15 @@ static void handle_mode_1(int client_socket) {
             printf("Error: Connection lost.\n");
             break;
         }
-
-        size_t err_prefix_len = sizeof(ERROR_PREFIX) - 1;
-        if (strncmp(reply_first, ERROR_PREFIX, err_prefix_len) == 0) {
+        if (strncmp(reply_first, ERROR_PREFIX, sizeof(ERROR_PREFIX) - 1) == 0) {
             printf("%s\n", reply_first);
             fflush(stdout);
             continue;
         }
 
         char reply_second[BUFFER_SIZE];
-        if (recv_line(client_socket, reply_second, sizeof(reply_second)) <= 0) {
+        if (recv_line(client_socket, reply_second,
+                      sizeof(reply_second)) <= 0) {
             printf("Error: Connection lost.\n");
             break;
         }
@@ -53,16 +51,13 @@ static void handle_mode_1(int client_socket) {
         char local_md5[MD5_HEX_LEN];
         char local_letters[MD5_HEX_LEN];
         char local_digits[MD5_HEX_LEN];
-
         md5_hash_string(input_str, local_md5);
         split_letters_and_digits(local_md5, local_letters, local_digits);
 
         int is_match = (strcmp(reply_first, local_letters) == 0 &&
                         strcmp(reply_second, local_digits) == 0);
-
-        printf("Letters: %s\n", reply_first);
-        printf("Digits : %s\n", reply_second);
-        printf("Check  : %s\n", is_match ? "Match" : "Mismatch");
+        printf("Letters: %s\nDigits : %s\nCheck  : %s\n",
+               reply_first, reply_second, is_match ? "Match" : "Mismatch");
         fflush(stdout);
     }
 }
@@ -73,7 +68,6 @@ static void handle_mode_2(int client_socket) {
 
     printf("Enter file path: ");
     fflush(stdout);
-
     if (fgets(path_buf, sizeof(path_buf), stdin) == NULL) {
         return;
     }
@@ -91,13 +85,11 @@ static void handle_mode_2(int client_socket) {
         fflush(stdout);
         return;
     }
-
     if (!S_ISREG(file_stat.st_mode)) {
         printf("Error: '%s' is not a regular file.\n", path_buf);
         fflush(stdout);
         return;
     }
-
     if (file_stat.st_size >= MAX_FILE_SIZE) {
         printf("Error: File size must be less than 10MB.\n");
         fflush(stdout);
@@ -134,7 +126,6 @@ static void handle_mode_2(int client_socket) {
     char chunk_buf[CHUNK_SIZE];
     size_t bytes_read = 0;
     int send_failed = 0;
-
     while ((bytes_read = fread(chunk_buf, 1,
                                sizeof(chunk_buf), file_ptr)) > 0) {
         if (send_all(client_socket, chunk_buf, bytes_read) < 0) {
@@ -145,7 +136,6 @@ static void handle_mode_2(int client_socket) {
     if (fclose(file_ptr) != 0) {
         perror("fclose");
     }
-
     if (send_failed) {
         printf("Error: Failed to send file data.\n");
         return;
@@ -160,17 +150,14 @@ static void handle_mode_2(int client_socket) {
         printf("Error: Connection lost while waiting for MD5.\n");
         return;
     }
-
-    size_t err_prefix_len = sizeof(ERROR_PREFIX) - 1;
-    if (strncmp(server_md5, ERROR_PREFIX, err_prefix_len) == 0) {
+    if (strncmp(server_md5, ERROR_PREFIX, sizeof(ERROR_PREFIX) - 1) == 0) {
         printf("%s\n", server_md5);
         fflush(stdout);
         return;
     }
 
-    printf("MD5: %s\n", server_md5);
-    int is_match = (strcmp(server_md5, local_md5) == 0);
-    printf("Check: %s\n", is_match ? "Match" : "Mismatch");
+    printf("MD5: %s\nCheck: %s\n", server_md5,
+           (strcmp(server_md5, local_md5) == 0) ? "Match" : "Mismatch");
     fflush(stdout);
 }
 
@@ -219,18 +206,11 @@ int main(int argc, char *argv[]) {
     int first_menu = 1;
 
     while (1) {
-        if (!first_menu) {
-            printf("\n");
-        } else {
-            first_menu = 0;
-        }
-
-        printf("MENU\n");
-        printf("-----------------------------------\n");
-        printf("1. Send any string\n");
-        printf("2. Send file content\n");
-        printf("3. Exit\n");
-        printf("Your choice: ");
+        printf("%sMENU\n-----------------------------------\n"
+               "1. Send any string\n2. Send file content\n3. Exit\n"
+               "Your choice: ",
+               first_menu ? "" : "\n");
+        first_menu = 0;
         fflush(stdout);
 
         /* Thoat sach khi gap EOF (Ctrl+D hoac redirect input file) */
@@ -243,7 +223,6 @@ int main(int argc, char *argv[]) {
         if (strlen(choice_buf) == 0) {
             continue;
         }
-
         if (strcmp(choice_buf, "1") == 0) {
             handle_mode_1(client_socket);
         } else if (strcmp(choice_buf, "2") == 0) {
