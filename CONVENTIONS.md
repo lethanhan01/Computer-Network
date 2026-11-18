@@ -74,17 +74,20 @@ if (bind(listenSocket, (struct sockaddr *)&serverAddress, sizeof(serverAddress))
 ## 3. Socket Programming Conventions (Quy ước Lập trình Socket)
 
 ### 3.1. Xử lý lỗi & Trả về
+
 - **Luôn kiểm tra giá trị trả về** của mọi lời gọi hệ thống (system call): `socket()`, `bind()`, `listen()`, `accept()`, `connect()`, `recv()`, `send()`, `recvfrom()`, `sendto()`, `close()`.
 - Khi system call trả về lỗi (`-1`), sử dụng `perror()` hoặc `strerror(errno)` để in chi tiết nguyên nhân lỗi ra `stderr`.
 - Luôn giải phóng tài nguyên mạng (`close(sock)`) và bộ nhớ (`free()`) trước khi thoát hoặc xử lý lỗi rẽ nhánh.
 
 ### 3.2. Byte Order & Địa chỉ Mạng
+
 - Chuyển đổi số hiệu cổng và địa chỉ sang Network Byte Order (Big-Endian):
   - Cổng: `htons(port)` (Host to Network Short), `ntohs(port)`.
   - Địa chỉ IP: Sử dụng `inet_pton()` và `inet_ntop()` để chuyển đổi giữa chuỗi văn bản và cấu trúc `in_addr`, không dùng các hàm cũ/lỗi thời như `inet_addr()`.
 - Tuyệt đối không dùng "hằng số ma thuật" (magic numbers): luôn định nghĩa qua `#define` hoặc `enum`.
 
 ### 3.3. Đặc thù Giao thức TCP (`SOCK_STREAM`)
+
 - **Bản chất dòng byte (Stream-oriented):** TCP không bảo toàn ranh giới thông điệp. Một lần `send()` phía gửi có thể bị phân mảnh hoặc gộp thành nhiều lần `recv()` phía nhận.
 - **Xử lý Partial Read/Write:**
   - Không bao giờ giả định một lần gọi `recv()` hay `send()` sẽ nhận/gửi đủ toàn bộ thông điệp.
@@ -94,6 +97,7 @@ if (bind(listenSocket, (struct sockaddr *)&serverAddress, sizeof(serverAddress))
 - **Nhận diện đóng kết nối:** Khi `recv()` trả về `0`, đó là tín hiệu Client đã đóng kết nối (EOF / FIN) bình thường.
 
 ### 3.4. Đặc thù Giao thức UDP (`SOCK_DGRAM`)
+
 - **Bản chất Datagram:** UDP bảo toàn trọn vẹn ranh giới gói tin. Mỗi lần `recvfrom()` đọc trọn vẹn 1 datagram hoặc bị cắt ngắn nếu bộ đệm quá nhỏ.
 - **Tính phi kết nối (Connectionless):**
   - Phía Server không có `accept()` hay socket riêng cho từng client.
@@ -106,8 +110,8 @@ if (bind(listenSocket, (struct sockaddr *)&serverAddress, sizeof(serverAddress))
 
 - **Nguyên tắc "Comment the WHY, not the WHAT":**
   - Giải thích **lý do** đưa ra quyết định thiết kế hoặc logic xử lý đặc thù mạng, không chỉ dịch lại mã lệnh bằng lời nói.
-  - *Nên viết:* `// Tránh Zombie process bằng cách bắt tín hiệu SIGCHLD và gọi waitpid`
-  - *Không nên viết:* `// Gọi hàm signal`
+  - _Nên viết:_ `// Tránh Zombie process bằng cách bắt tín hiệu SIGCHLD và gọi waitpid`
+  - _Không nên viết:_ `// Gọi hàm signal`
 - **Nên chú thích khi:**
   - Giải thích định dạng giao thức và cấu trúc gói tin.
   - Xử lý các điều kiện biên: EOF, kết nối bị reset, timeout, partial send/recv.
@@ -124,10 +128,10 @@ Mọi hàm tiện ích trong file header (`.h`) hoặc hàm xử lý quan trọn
 ```c
 /**
  * @brief Gửi toàn bộ dữ liệu qua TCP socket cho đến khi đủ số byte yêu cầu.
- * 
+ *
  * Do send() có thể gửi ít hơn số byte mong muốn, hàm này lặp lại send()
  * cho đến khi gửi hết buffer hoặc gặp lỗi đường truyền.
- * 
+ *
  * @param[in] socketFd Socket descriptor đang kết nối.
  * @param[in] buffer Con trỏ vùng nhớ chứa dữ liệu cần gửi.
  * @param[in] length Tổng số byte cần gửi đi.
@@ -137,10 +141,14 @@ ssize_t sendAll(int socketFd, const void *buffer, size_t length);
 
 /**
  * @brief Kiểm tra tính hợp lệ và chuyển đổi chuỗi cổng sang số nguyên.
- * 
+ *
  * @param[in] portString Chuỗi văn bản nhập từ tham số dòng lệnh.
  * @param[out] outPort Con trỏ lưu giá trị cổng nguyên sau khi xác thực.
  * @return int 1 nếu cổng nằm trong dải hợp lệ (1 - 65535), 0 nếu không hợp lệ.
  */
 int validatePort(const char *portString, int *outPort);
 ```
+
+Ngoài ra các hàm xử lý phức tạp trong các file .c đều cần có chú thích để giải thích các khâu xử lý phức tạp bên trong
+
+Tránh lạm dụng comment gây dư thừa không cần thiết
