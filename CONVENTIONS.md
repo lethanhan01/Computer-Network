@@ -109,15 +109,18 @@ if (bind(listenSocket, (struct sockaddr *)&serverAddress, sizeof(serverAddress))
 ## 4. Commenting Guidelines (Quy ước Chú thích)
 
 - **Nguyên tắc "Comment the WHY, not the WHAT":**
-  - Giải thích **lý do** đưa ra quyết định thiết kế hoặc logic xử lý đặc thù mạng, không chỉ dịch lại mã lệnh bằng lời nói.
-  - _Nên viết:_ `// Tránh Zombie process bằng cách bắt tín hiệu SIGCHLD và gọi waitpid`
-  - _Không nên viết:_ `// Gọi hàm signal`
-- **Nên chú thích khi:**
-  - Giải thích định dạng giao thức và cấu trúc gói tin.
-  - Xử lý các điều kiện biên: EOF, kết nối bị reset, timeout, partial send/recv.
-  - Giải thích cơ chế đồng thời (đa tiến trình `fork()`, I/O multiplexing `select()` / `poll()`).
-- **Không nên chú thích khi:**
-  - Mã lệnh đã quá tường minh (ví dụ: `i++; // tăng i lên 1`).
+  - Chỉ giải thích **lý do** hoặc **bẫy/bất biến ngầm** mà đọc mã lệnh không tự suy ra ngay được; không diễn giải lại từng bước mã lệnh đã tự tường minh.
+  - _Nên viết:_ `/* Tranh Zombie process bang cach bat SIGCHLD va goi waitpid() */`
+  - _Không nên viết:_ `/* Goi ham signal */` hoặc block 5–6 dòng liệt kê lại từng nhánh `if`.
+- **Ngắn gọn trong 1 dòng (quy chuẩn mã C `.c`):**
+  - Mỗi chú thích trong file `.c` gói gọn **trong 1 dòng** `/* ... */` (≤ 100 ký tự), viết **tiếng Việt không dấu** (đồng nhất toàn dự án, tránh lỗi font trên terminal Linux/WSL).
+  - Không viết block comment nhiều dòng trong thân file `.c` (chú thích nhiều dòng chỉ dùng cho Doxygen ở file `.h`).
+  - Luôn cập nhật đồng bộ comment khi đổi logic (ví dụ: đổi `select()` sang `poll()`).
+- **Chỉ chú thích khi thật sự cần — các điểm phức tạp/dễ dính bẫy:**
+  - Điều kiện bật/tắt sự kiện (`POLLIN`/`POLLOUT`), `timeout` (`0` vs `-1`), và thứ tự xử lý sự kiện (`POLLIN` trước `POLLHUP`) trong `poll()`/`select()`.
+  - Cơ chế backpressure, fairness (`MAX_REQ_PER_TICK`, `more_work`) và trần bộ đệm chống tràn RAM.
+  - Điều kiện biên giao thức/tài nguyên: lệnh lỗi nhưng giữ kết nối (ví dụ `STR 0`), đóng kết nối trì hoãn sau khi xả hết `out_buf`, xóa file dở dang khi client ngắt giữa chừng, bỏ qua `SIGPIPE`, drain `accept()` tới `EAGAIN`.
+  - **Không comment** các logic đơn giản, chuẩn mực quen thuộc (`enum`/struct tự rõ nghĩa, vòng lặp `realloc x2`, `memchr`/`memmove`, `fwrite`, nhánh `recv == 0` / `EAGAIN` thông thường).
 
 ---
 
@@ -148,7 +151,3 @@ ssize_t sendAll(int socketFd, const void *buffer, size_t length);
  */
 int validatePort(const char *portString, int *outPort);
 ```
-
-Ngoài ra các hàm xử lý phức tạp trong các file .c đều cần có chú thích để giải thích các khâu xử lý phức tạp bên trong
-
-Tránh lạm dụng comment gây dư thừa không cần thiết

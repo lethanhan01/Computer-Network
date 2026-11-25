@@ -43,6 +43,7 @@ typedef struct {
     int more_work;
 } conn_t;
 
+/* Backpressure: tam dung doc/xu ly khi phan hoi ton dong >= 64 KB */
 static int client_out_full(const conn_t *conn) {
     return (conn->out_len - conn->out_sent) >= OUTBUF_HIGH_WATER;
 }
@@ -53,7 +54,7 @@ static void close_checked(int socket_fd) {
     }
 }
 
-/* Non-blocking giup select() khong bi chan boi mot client cham */
+/* Non-blocking giup poll() khong bi chan boi mot client cham */
 static int set_nonblocking(int socket_fd) {
     int flags = fcntl(socket_fd, F_GETFL, 0);
     return (flags < 0) ? -1 : fcntl(socket_fd, F_SETFL, flags | O_NONBLOCK);
@@ -67,6 +68,7 @@ static void conn_close(conn_t *conn) {
            conn->client_ip, conn->client_port);
     fflush(stdout);
     close_checked(conn->socket_fd);
+    /* Xoa file do dang neu client ngat ket noi giua chung */
     if (conn->file_ptr != NULL) {
         fclose(conn->file_ptr);
         remove(conn->file_path);
@@ -95,6 +97,7 @@ static int ensure_buf_cap(char **buf_ptr, size_t *cap_ptr,
     return 0;
 }
 
+/* Chan tran 1 MB de tranh tran RAM khi client khong doc phan hoi */
 static int queue_line(conn_t *conn, const char *line) {
     size_t line_len = strlen(line);
     if (conn->out_len + line_len + 1 > 1024 * 1024) {
@@ -182,7 +185,7 @@ static void finalize_file_request(conn_t *conn) {
     conn->state = STATE_HEADER;
 }
 
-/* Xu ly toi da MAX_REQ_PER_TICK yeu cau moi vong poll() de giu cong bang */
+/* Gioi han MAX_REQ_PER_TICK moi luot poll() de tranh 1 client lam doi client khac */
 static void feed_client(conn_t *conn) {
     size_t offset = 0;
     int req_done = 0;
@@ -190,6 +193,7 @@ static void feed_client(conn_t *conn) {
 
     while (conn->socket_fd >= 0 && !conn->closing) {
         if (req_done >= MAX_REQ_PER_TICK || client_out_full(conn)) {
+            /* Chi bat more_work khi con byte ton; thieu byte thi giu 0 de poll() ngu */
             conn->more_work = (offset < conn->in_len);
             break;
         }
@@ -225,6 +229,7 @@ static void feed_client(conn_t *conn) {
                     queue_error_and_close(conn, "Error: Invalid header");
                     break;
                 }
+                /* STR 0: xau rong khong hop le -> bao loi nhung van giu ket noi */
                 if (str_len == 0) {
                     if (queue_line(conn, ERR_NON_ALPHANUMERIC) < 0) {
                         conn_close(conn);
@@ -354,7 +359,7 @@ static void feed_client(conn_t *conn) {
     }
 }
 
-/* Drain tat ca ket noi dang cho den EAGAIN de khong sot trong 1 vong select() */
+/* Drain accept() den EAGAIN de khong sot ket noi trong 1 vong poll() */
 static void accept_new_clients(int listen_socket, conn_t clients[]) {
     while (1) {
         struct sockaddr_in client_addr;
@@ -420,7 +425,7 @@ static void handle_client_read(conn_t *conn) {
     feed_client(conn);
 }
 
-/* Xa out_buf va chi dong ket noi sau khi da gui het phan hoi cuoi */
+/* Xa dan out_buf (partial write) va chi dong khi gui het phan hoi cuoi */
 static void handle_client_write(conn_t *conn) {
     if (conn->out_sent < conn->out_len) {
         ssize_t bytes_sent = send(conn->socket_fd,
@@ -530,6 +535,7 @@ int main(int argc, char *argv[]) {
             }
             int out_full = client_out_full(&clients[i]);
             short events = 0;
+            /* Tat POLLIN khi closing, con more_work hoac out_buf day (backpressure) */
             if (!clients[i].closing && !clients[i].more_work && !out_full) {
                 events |= POLLIN;
             }
@@ -546,6 +552,7 @@ int main(int argc, char *argv[]) {
             nfds++;
         }
 
+        /* timeout=0 chi khi con more_work de phuc vu xen ke; nguoc lai ngu (-1) */
         int ready_count = poll(fds, nfds, any_more_work ? 0 : -1);
         if (ready_count < 0) {
             if (errno == EINTR) {
@@ -567,6 +574,7 @@ int main(int argc, char *argv[]) {
                 conn_close(&clients[idx]);
                 continue;
             }
+            /* Doc POLLIN truoc POLLHUP de vet not du lieu con lai truoc khi dong */
             if (fds[k].revents & POLLIN) {
                 handle_client_read(&clients[idx]);
             }
