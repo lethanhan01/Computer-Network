@@ -7,6 +7,8 @@
 #define LISTEN_BACKLOG      256
 #define INBUF_INIT_CAP      8192
 #define OUTBUF_INIT_CAP     1024
+#define OUTBUF_HIGH_WATER   (64 * 1024)
+#define MAX_REQ_PER_TICK    1
 #define MAX_HEADER_LEN      4096
 #define MAX_STR_LEN         (MAX_STR_CMD_BUF - 64)
 #define FILE_PATH_MAX       512
@@ -38,7 +40,12 @@ typedef struct {
     size_t out_sent;
     size_t out_cap;
     int closing;
+    int more_work;
 } conn_t;
+
+static int client_out_full(const conn_t *conn) {
+    return (conn->out_len - conn->out_sent) >= OUTBUF_HIGH_WATER;
+}
 
 static void close_checked(int socket_fd) {
     if (close(socket_fd) < 0) {
@@ -90,6 +97,9 @@ static int ensure_buf_cap(char **buf_ptr, size_t *cap_ptr,
 
 static int queue_line(conn_t *conn, const char *line) {
     size_t line_len = strlen(line);
+    if (conn->out_len + line_len + 1 > 1024 * 1024) {
+        return -1;
+    }
     if (ensure_buf_cap(&conn->out_buf, &conn->out_cap, OUTBUF_INIT_CAP,
                        conn->out_len + line_len + 1) < 0) {
         return -1;
@@ -172,11 +182,17 @@ static void finalize_file_request(conn_t *conn) {
     conn->state = STATE_HEADER;
 }
 
-/* Xu ly toan bo du lieu hoan chinh trong in_buf (ke ca nhieu lenh dinh nhau) */
+/* Xu ly toi da MAX_REQ_PER_TICK yeu cau moi vong poll() de giu cong bang */
 static void feed_client(conn_t *conn) {
     size_t offset = 0;
+    int req_done = 0;
+    conn->more_work = 0;
 
     while (conn->socket_fd >= 0 && !conn->closing) {
+        if (req_done >= MAX_REQ_PER_TICK || client_out_full(conn)) {
+            conn->more_work = (offset < conn->in_len);
+            break;
+        }
         size_t avail = conn->in_len - offset;
 
         if (conn->state == STATE_HEADER) {
@@ -214,6 +230,7 @@ static void feed_client(conn_t *conn) {
                         conn_close(conn);
                         break;
                     }
+                    req_done++;
                     continue;
                 }
                 if (str_len > MAX_STR_LEN) {
@@ -257,6 +274,7 @@ static void feed_client(conn_t *conn) {
                 conn->body_got = 0;
                 if (conn->body_need == 0) {
                     finalize_file_request(conn);
+                    req_done++;
                 } else {
                     conn->state = STATE_FILE_BODY;
                 }
@@ -303,6 +321,7 @@ static void feed_client(conn_t *conn) {
             }
             offset += conn->body_need;
             conn->state = STATE_HEADER;
+            req_done++;
         } else if (conn->state == STATE_FILE_BODY) {
             if (avail == 0) {
                 break;
@@ -319,6 +338,7 @@ static void feed_client(conn_t *conn) {
             offset += write_len;
             if (conn->body_got == conn->body_need) {
                 finalize_file_request(conn);
+                req_done++;
             }
         }
     }
@@ -405,7 +425,8 @@ static void handle_client_write(conn_t *conn) {
     if (conn->out_sent < conn->out_len) {
         ssize_t bytes_sent = send(conn->socket_fd,
                                   conn->out_buf + conn->out_sent,
-                                  conn->out_len - conn->out_sent, 0);
+                                  conn->out_len - conn->out_sent,
+                                  MSG_NOSIGNAL);
         if (bytes_sent < 0) {
             if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
                 conn_close(conn);
@@ -495,6 +516,7 @@ int main(int argc, char *argv[]) {
 
     while (1) {
         nfds_t nfds = 0;
+        int any_more_work = 0;
         fds[nfds].fd = listen_socket;
         fds[nfds].events = POLLIN;
         fds[nfds].revents = 0;
@@ -506,12 +528,16 @@ int main(int argc, char *argv[]) {
             if (client_fd < 0) {
                 continue;
             }
+            int out_full = client_out_full(&clients[i]);
             short events = 0;
-            if (!clients[i].closing) {
+            if (!clients[i].closing && !clients[i].more_work && !out_full) {
                 events |= POLLIN;
             }
             if (clients[i].out_len > clients[i].out_sent) {
                 events |= POLLOUT;
+            }
+            if (!clients[i].closing && clients[i].more_work && !out_full) {
+                any_more_work = 1;
             }
             fds[nfds].fd = client_fd;
             fds[nfds].events = events;
@@ -520,7 +546,7 @@ int main(int argc, char *argv[]) {
             nfds++;
         }
 
-        int ready_count = poll(fds, nfds, -1);
+        int ready_count = poll(fds, nfds, any_more_work ? 0 : -1);
         if (ready_count < 0) {
             if (errno == EINTR) {
                 continue;
@@ -541,8 +567,19 @@ int main(int argc, char *argv[]) {
                 conn_close(&clients[idx]);
                 continue;
             }
-            if (fds[k].revents & (POLLIN | POLLHUP)) {
+            if (fds[k].revents & POLLIN) {
                 handle_client_read(&clients[idx]);
+            }
+            if (clients[idx].socket_fd >= 0 &&
+                (fds[k].revents & POLLHUP)) {
+                conn_close(&clients[idx]);
+                continue;
+            }
+            if (clients[idx].socket_fd >= 0 &&
+                !(fds[k].revents & POLLIN) &&
+                !clients[idx].closing && clients[idx].more_work &&
+                !client_out_full(&clients[idx])) {
+                feed_client(&clients[idx]);
             }
             if (clients[idx].socket_fd >= 0 &&
                 (fds[k].revents & POLLOUT)) {
