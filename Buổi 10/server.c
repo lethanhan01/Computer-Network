@@ -359,8 +359,7 @@ static void accept_new_clients(int listen_socket, conn_t clients[]) {
                 break;
             }
         }
-        if (slot_idx < 0 || client_socket >= FD_SETSIZE ||
-            set_nonblocking(client_socket) < 0) {
+        if (slot_idx < 0 || set_nonblocking(client_socket) < 0) {
             close_checked(client_socket);
             continue;
         }
@@ -440,7 +439,6 @@ static int create_listen_socket(int server_port) {
 
     if (setsockopt(listen_socket, SOL_SOCKET, SO_REUSEADDR,
                    &reuse_opt, sizeof(reuse_opt)) < 0 ||
-        listen_socket >= FD_SETSIZE ||
         set_nonblocking(listen_socket) < 0 ||
         bind(listen_socket, (struct sockaddr *)&server_addr,
              sizeof(server_addr)) < 0 ||
@@ -492,54 +490,63 @@ int main(int argc, char *argv[]) {
            server_port);
     fflush(stdout);
 
+    struct pollfd fds[MAX_CLIENTS + 1];
+    int slot_map[MAX_CLIENTS + 1];
+
     while (1) {
-        fd_set read_fds;
-        fd_set write_fds;
-        FD_ZERO(&read_fds);
-        FD_ZERO(&write_fds);
-        FD_SET(listen_socket, &read_fds);
-        int max_fd = listen_socket;
+        nfds_t nfds = 0;
+        fds[nfds].fd = listen_socket;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        slot_map[nfds] = -1;
+        nfds++;
 
         for (int i = 0; i < MAX_CLIENTS; i++) {
             int client_fd = clients[i].socket_fd;
             if (client_fd < 0) {
                 continue;
             }
+            short events = 0;
             if (!clients[i].closing) {
-                FD_SET(client_fd, &read_fds);
+                events |= POLLIN;
             }
             if (clients[i].out_len > clients[i].out_sent) {
-                FD_SET(client_fd, &write_fds);
+                events |= POLLOUT;
             }
-            if (client_fd > max_fd) {
-                max_fd = client_fd;
-            }
+            fds[nfds].fd = client_fd;
+            fds[nfds].events = events;
+            fds[nfds].revents = 0;
+            slot_map[nfds] = i;
+            nfds++;
         }
 
-        int ready_count = select(max_fd + 1, &read_fds, &write_fds,
-                                 NULL, NULL);
+        int ready_count = poll(fds, nfds, -1);
         if (ready_count < 0) {
             if (errno == EINTR) {
                 continue;
             }
-            perror("select");
+            perror("poll");
             break;
         }
 
-        if (FD_ISSET(listen_socket, &read_fds)) {
+        if (fds[0].revents & POLLIN) {
             accept_new_clients(listen_socket, clients);
         }
-        for (int i = 0; i < MAX_CLIENTS; i++) {
-            int client_fd = clients[i].socket_fd;
-            if (client_fd < 0) {
+        for (nfds_t k = 1; k < nfds; k++) {
+            int idx = slot_map[k];
+            if (clients[idx].socket_fd < 0) {
                 continue;
             }
-            if (FD_ISSET(client_fd, &read_fds)) {
-                handle_client_read(&clients[i]);
+            if (fds[k].revents & (POLLERR | POLLNVAL)) {
+                conn_close(&clients[idx]);
+                continue;
             }
-            if (clients[i].socket_fd >= 0 &&
-                FD_ISSET(client_fd, &write_fds)) {
-                handle_client_write(&clients[i]);
+            if (fds[k].revents & (POLLIN | POLLHUP)) {
+                handle_client_read(&clients[idx]);
+            }
+            if (clients[idx].socket_fd >= 0 &&
+                (fds[k].revents & POLLOUT)) {
+                handle_client_write(&clients[idx]);
             }
         }
     }
