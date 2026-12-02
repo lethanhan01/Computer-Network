@@ -66,40 +66,40 @@ Khởi chạy server theo cú pháp:
 - `IdleSec` từ `1` đến `3600`, mặc định `180`. Tham số sai: thoát mã khác `0`.
 - Một tiến trình, một luồng. Khi rảnh không tốn CPU.
 
-| Tình huống                                | Hành vi bắt buộc                                                                     |
-| :---------------------------------------- | :----------------------------------------------------------------------------------- |
-| Nhiều kết nối đang chờ                    | `accept` đến khi `EWOULDBLOCK` trong một lượt; socket mới phải đặt non-blocking      |
-| Có dữ liệu                                | `recv` đến khi `EWOULDBLOCK`, rồi mới quay lại `select`                              |
-| Client gửi dở rồi im                      | Không chặn client khác; gửi tiếp vẫn đúng                                            |
-| `send` gửi thiếu hoặc `EWOULDBLOCK`       | Giữ phần còn lại, đợi `select` báo ghi được rồi gửi tiếp. Không gọi `send` quay vòng |
-| Client đóng hoặc ngắt đột ngột            | `close` + `FD_CLR`, in `[IP:port] Client disconnected.`, server vẫn sống             |
-| Không có sự kiện nào trong `IdleSec` giây | Đóng từng client và socket lắng nghe, in `Server idle timeout.`, thoát mã `0`        |
-| Vẫn có hoạt động                          | Không được hết giờ (đồng hồ tính lại sau mỗi sự kiện)                                |
+| Tình huống | Hành vi bắt buộc |
+| :--- | :--- |
+| Nhiều kết nối đang chờ | `accept` đến khi `EWOULDBLOCK` trong một lượt; socket mới phải đặt non-blocking |
+| Có dữ liệu | `recv` đến khi `EWOULDBLOCK`, rồi mới quay lại `select` |
+| Client gửi dở rồi im | Không chặn client khác; gửi tiếp vẫn đúng |
+| `send` gửi thiếu hoặc `EWOULDBLOCK` | Giữ phần còn lại, đợi `select` báo ghi được rồi gửi tiếp. Không gọi `send` quay vòng |
+| Client đóng hoặc ngắt đột ngột | `close` + `FD_CLR`, in `[IP:port] Client disconnected.`, server vẫn sống |
+| Không có sự kiện nào trong `IdleSec` giây | Đóng từng client và socket lắng nghe, in `Server idle timeout.`, thoát mã `0` |
+| Vẫn có hoạt động | Không được hết giờ (đồng hồ tính lại sau mỗi sự kiện) |
 
 ---
 
 ## 3. Giao thức (giữ nguyên HW9)
 
-| Chiều | Header                  | Theo sau      |
-| :---: | :---------------------- | :------------ |
-| C → S | `STR <len>\n`           | `<len>` byte  |
-| C → S | `FILE <size> <tên>\n`   | `<size>` byte |
-| S → C | `<letters>\n<digits>\n` | kết quả xâu   |
-| S → C | `<MD5 in hoa>\n`        | kết quả file  |
-| S → C | `Error: <thông báo>\n`  | lỗi           |
+| Chiều | Header | Theo sau |
+| :---: | :--- | :--- |
+| C → S | `STR <len>\n` | `<len>` byte |
+| C → S | `FILE <size> <tên>\n` | `<size>` byte |
+| S → C | `<letters>\n<digits>\n` | kết quả xâu |
+| S → C | `<MD5 in hoa>\n` | kết quả file |
+| S → C | `Error: <thông báo>\n` | lỗi |
 
 ---
 
 ## 4. Việc cần làm trên mã HW9
 
-| Ô trong sơ đồ      | HW9                              | HW11 phải có                                                                             |
-| :----------------- | :------------------------------- | :--------------------------------------------------------------------------------------- |
-| `ioctl`            | Non-blocking                     | `ioctl(FIONBIO)` cho socket lắng nghe trước `bind`, và cho mọi socket do `accept` trả về |
-| `accept`, `FD_SET` | `select` báo có kết nối          | Nhận hết kết nối đang chờ, đến `EWOULDBLOCK`                                             |
-| `recv`             | Đọc một lần mỗi lượt là đủ       | Đọc đến `EWOULDBLOCK` mỗi lượt                                                           |
-| `send`             | Không để client chậm chặn server | Gửi thiếu hoặc `EWOULDBLOCK`: chờ `select` báo ghi được                                  |
-| `close`, `FD_CLR`  | Dọn client                       | Như HW9, gồm cả khi hết giờ                                                              |
-| `select` timeout   | Chờ vô hạn                       | Chờ `IdleSec` giây; hết giờ thì đóng mọi socket, kết thúc                                |
+| Ô trong sơ đồ | HW9 | HW11 phải có |
+| :--- | :--- | :--- |
+| `ioctl` | Non-blocking | `ioctl(FIONBIO)` cho socket lắng nghe trước `bind`, và cho mọi socket do `accept` trả về |
+| `accept`, `FD_SET` | `select` báo có kết nối | Nhận hết kết nối đang chờ, đến `EWOULDBLOCK` |
+| `recv` | Đọc một lần mỗi lượt là đủ | Đọc đến `EWOULDBLOCK` mỗi lượt |
+| `send` | Không để client chậm chặn server | Gửi thiếu hoặc `EWOULDBLOCK`: chờ `select` báo ghi được |
+| `close`, `FD_CLR` | Dọn client | Như HW9, gồm cả khi hết giờ |
+| `select` timeout | Chờ vô hạn | Chờ `IdleSec` giây; hết giờ thì đóng mọi socket, kết thúc |
 
 ---
 
@@ -115,19 +115,19 @@ Khởi chạy server theo cú pháp:
 
 ## 6. Thang điểm tự động (10 điểm)
 
-|    Mã    |      Điểm | Kiểm tra                                                                        |
-| :------: | --------: | :------------------------------------------------------------------------------ |
-|   `C1`   |    `0.50` | `make` tạo `server`, `client`                                                   |
-|   `C2`   |    `0.50` | Tham số sai → mã ≠ `0`                                                          |
-|   `M1`   |    `1.00` | Gửi xâu hợp lệ và không hợp lệ qua `./client`                                   |
-|   `M2`   |    `1.00` | Gửi file văn bản 1 MB, lưu đúng, MD5 đúng                                       |
-|   `N1`   |    `1.50` | 20 kết nối chờ sẵn: `accept` hết trong một lượt, đến `EWOULDBLOCK`              |
-|   `N2`   |    `1.00` | `recv` đến `EWOULDBLOCK`; hai yêu cầu dính nhau                                 |
-|   `N3`   |    `1.00` | Dữ liệu rời rạc, từng byte; lệnh lạ → `Error` rồi đóng                          |
-|   `N4`   |    `1.00` | Client không đọc phản hồi; `send` gửi thiếu / `EWOULDBLOCK` (bộ chấm ép xảy ra) |
-|   `N5`   |    `1.50` | Timeout: đúng hạn, đóng hết, mã `0`; có hoạt động thì không hết giờ             |
-|   `N6`   |    `1.00` | 150 kết nối, ngắt đột ngột, không rò rỉ socket, rảnh không tốn CPU              |
-| **Tổng** | **10.00** | 10 kiểm thử tự động (chưa tính điều kiện cổng bắt buộc)                         |
+| Mã | Điểm | Kiểm tra |
+| :---: | ---: | :--- |
+| `C1` | `0.50` | `make` tạo `server`, `client` |
+| `C2` | `0.50` | Tham số sai → mã ≠ `0` |
+| `M1` | `1.00` | Gửi xâu hợp lệ và không hợp lệ qua `./client` |
+| `M2` | `1.00` | Gửi file văn bản 1 MB, lưu đúng, MD5 đúng |
+| `N1` | `1.50` | 20 kết nối chờ sẵn: `accept` hết trong một lượt, đến `EWOULDBLOCK` |
+| `N2` | `1.00` | `recv` đến `EWOULDBLOCK`; hai yêu cầu dính nhau |
+| `N3` | `1.00` | Dữ liệu rời rạc, từng byte; lệnh lạ → `Error` rồi đóng |
+| `N4` | `1.00` | Client không đọc phản hồi; `send` gửi thiếu / `EWOULDBLOCK` (bộ chấm ép xảy ra) |
+| `N5` | `1.50` | Timeout: đúng hạn, đóng hết, mã `0`; có hoạt động thì không hết giờ |
+| `N6` | `1.00` | 150 kết nối, ngắt đột ngột, không rò rỉ socket, rảnh không tốn CPU |
+| **Tổng** | **10.00** | 10 kiểm thử tự động (chưa tính điều kiện cổng bắt buộc) |
 
 ---
 
