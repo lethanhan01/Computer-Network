@@ -8,8 +8,7 @@
 #define DEFAULT_IDLE_SEC    180
 #define MIN_IDLE_SEC        1
 #define MAX_IDLE_SEC        3600
-#define INBUF_INIT_CAP      8192
-#define OUTBUF_INIT_CAP     1024
+#define OUTBUF_SIZE         2048
 #define OUTBUF_BATCH_LIMIT  1024
 #define MAX_HEADER_LEN      4096
 #define MAX_STR_LEN         (MAX_STR_CMD_BUF - 64)
@@ -36,10 +35,9 @@ typedef struct {
     size_t body_got;
     FILE *file_ptr;
     char file_path[FILE_PATH_MAX];
-    char *out_buf;
+    char out_buf[OUTBUF_SIZE];
     size_t out_len;
     size_t out_sent;
-    size_t out_cap;
     int closing;
 } Client;
 
@@ -77,47 +75,24 @@ static void close_client(Client *client) {
         remove(client->file_path);
     }
     free(client->in_buf);
-    free(client->out_buf);
     memset(client, 0, sizeof(*client));
     client->fd = -1;
 }
 
-static int ensure_buf_cap(char **buf_ptr, size_t *cap_ptr,
-                          size_t init_cap, size_t needed_cap) {
-    if (needed_cap <= *cap_ptr) {
-        return 0;
-    }
-    size_t new_cap = (*cap_ptr > 0) ? *cap_ptr : init_cap;
-    while (new_cap < needed_cap) {
-        new_cap *= 2;
-    }
-    char *grown_buf = realloc(*buf_ptr, new_cap);
-    if (grown_buf == NULL) {
-        return -1;
-    }
-    *buf_ptr = grown_buf;
-    *cap_ptr = new_cap;
-    return 0;
-}
-
-static int queue_line(Client *client, const char *line) {
+/* out_buf tinh 2 KB du chua batch <= 1 KB + phan hoi cuoi nen khong can realloc */
+static void queue_line(Client *client, const char *line) {
     size_t line_len = strlen(line);
-    if (ensure_buf_cap(&client->out_buf, &client->out_cap, OUTBUF_INIT_CAP,
-                       client->out_len + line_len + 1) < 0) {
-        return -1;
+    if (client->out_len + line_len + 1 > sizeof(client->out_buf)) {
+        return;
     }
     memcpy(client->out_buf + client->out_len, line, line_len);
     client->out_buf[client->out_len + line_len] = '\n';
     client->out_len += line_len + 1;
-    return 0;
 }
 
 /* Xep thong bao loi vao out_buf va chi dong ket noi sau khi gui het */
 static void queue_error_and_close(Client *client, const char *error_msg) {
-    if (queue_line(client, error_msg) < 0) {
-        close_client(client);
-        return;
-    }
+    queue_line(client, error_msg);
     client->closing = 1;
 }
 
@@ -133,23 +108,6 @@ static int parse_non_negative_long(const char *text, long *out_value) {
     }
     *out_value = parsed_val;
     return 1;
-}
-
-static void finalize_file(Client *client) {
-    if (client->file_ptr != NULL) {
-        fclose(client->file_ptr);
-        client->file_ptr = NULL;
-    }
-    char md5_hex[MD5_HEX_LEN];
-    if (!md5_hash_file(client->file_path, md5_hex)) {
-        queue_error_and_close(client, "Error: Cannot calculate MD5 on server");
-        return;
-    }
-    if (queue_line(client, md5_hex) < 0) {
-        close_client(client);
-        return;
-    }
-    client->state = STATE_HEADER;
 }
 
 /* Dung xu ly khi out_buf >= 1 KB de khong bi 1 client cham/khong doc chiem CPU */
@@ -173,10 +131,8 @@ static void feed_client(Client *client) {
                 queue_error_and_close(client, "Error: Header too long");
                 break;
             }
-
-            char header_line[MAX_HEADER_LEN];
-            memcpy(header_line, client->in_buf + offset, line_len);
-            header_line[line_len] = '\0';
+            char *header_line = client->in_buf + offset;
+            *newline_ptr = '\0';
             trim_crlf(header_line);
             offset += line_len + 1;
 
@@ -186,42 +142,27 @@ static void feed_client(Client *client) {
             if (strncmp(header_line, "STR ", CMD_STR_LEN) == 0) {
                 long str_len = 0;
                 if (!parse_non_negative_long(header_line + CMD_STR_LEN,
-                                             &str_len)) {
+                                             &str_len) ||
+                    str_len > MAX_STR_LEN) {
                     queue_error_and_close(client, "Error: Invalid header");
                     break;
                 }
-                /* STR 0: xau rong khong hop le -> bao loi nhung van giu ket noi */
-                if (str_len == 0) {
-                    if (queue_line(client, ERR_NON_ALPHANUMERIC) < 0) {
-                        close_client(client);
-                        break;
-                    }
-                    continue;
-                }
-                if (str_len > MAX_STR_LEN) {
-                    queue_error_and_close(client, "Error: String too long");
-                    break;
-                }
+                /* STR 0 van sang STATE_STR_BODY de bao loi nhung giu ket noi */
                 client->body_need = (size_t)str_len;
                 client->state = STATE_STR_BODY;
             } else if (strncmp(header_line, "FILE ", CMD_FILE_LEN) == 0) {
                 char *size_str = header_line + CMD_FILE_LEN;
                 char *space_ptr = strchr(size_str, ' ');
+                long file_size = 0;
                 if (space_ptr == NULL || space_ptr == size_str) {
                     queue_error_and_close(client, "Error: Invalid header");
                     break;
                 }
                 *space_ptr = '\0';
                 const char *raw_name = space_ptr + 1;
-                long file_size = 0;
                 if (!parse_non_negative_long(size_str, &file_size) ||
-                    raw_name[0] == '\0') {
+                    raw_name[0] == '\0' || file_size >= MAX_FILE_SIZE) {
                     queue_error_and_close(client, "Error: Invalid header");
-                    break;
-                }
-                if (file_size >= MAX_FILE_SIZE) {
-                    queue_error_and_close(client,
-                                          "Error: File size must be < 10MB.");
                     break;
                 }
                 char safe_name[SAFE_FILENAME_MAX];
@@ -237,11 +178,7 @@ static void feed_client(Client *client) {
                 }
                 client->body_need = (size_t)file_size;
                 client->body_got = 0;
-                if (client->body_need == 0) {
-                    finalize_file(client);
-                } else {
-                    client->state = STATE_FILE_BODY;
-                }
+                client->state = STATE_FILE_BODY;
             } else {
                 queue_error_and_close(client, "Error: Invalid command");
                 break;
@@ -260,38 +197,44 @@ static void feed_client(Client *client) {
                 str_buf[client->body_need] = '\0';
                 md5_hash_string(str_buf, md5_hex);
                 split_letters_and_digits(md5_hex, letters, digits);
-                if (queue_line(client, letters) < 0 ||
-                    queue_line(client, digits) < 0) {
-                    close_client(client);
-                    break;
-                }
-            } else if (queue_line(client, ERR_NON_ALPHANUMERIC) < 0) {
-                close_client(client);
-                break;
+                queue_line(client, letters);
+                queue_line(client, digits);
+            } else {
+                queue_line(client, ERR_NON_ALPHANUMERIC);
             }
             offset += client->body_need;
             client->state = STATE_HEADER;
         } else if (client->state == STATE_FILE_BODY) {
-            if (avail == 0) {
-                break;
+            if (client->body_got < client->body_need) {
+                if (avail == 0) {
+                    break;
+                }
+                size_t remaining = client->body_need - client->body_got;
+                size_t write_len = (avail < remaining) ? avail : remaining;
+                if (fwrite(client->in_buf + offset, 1, write_len,
+                           client->file_ptr) != write_len) {
+                    perror("fwrite");
+                    queue_error_and_close(client, "Error: File write failed");
+                    break;
+                }
+                client->body_got += write_len;
+                offset += write_len;
             }
-            size_t remaining = client->body_need - client->body_got;
-            size_t write_len = (avail < remaining) ? avail : remaining;
-            if (fwrite(client->in_buf + offset, 1, write_len,
-                       client->file_ptr) != write_len) {
-                perror("fwrite");
-                queue_error_and_close(client, "Error: File write failed");
-                break;
-            }
-            client->body_got += write_len;
-            offset += write_len;
             if (client->body_got == client->body_need) {
-                finalize_file(client);
+                fclose(client->file_ptr);
+                client->file_ptr = NULL;
+                char md5_hex[MD5_HEX_LEN];
+                if (!md5_hash_file(client->file_path, md5_hex)) {
+                    queue_error_and_close(client, "Error: MD5 failed");
+                    break;
+                }
+                queue_line(client, md5_hex);
+                client->state = STATE_HEADER;
             }
         }
     }
 
-    if (client->fd >= 0 && offset > 0) {
+    if (offset > 0) {
         if (offset >= client->in_len) {
             client->in_len = 0;
         } else {
@@ -301,7 +244,7 @@ static void feed_client(Client *client) {
         }
     }
     /* Con du lieu cho gui thi tam tat doc (backpressure nhu nonblocking_server) */
-    if (client->fd >= 0 && client->out_len > client->out_sent) {
+    if (client->out_len > client->out_sent) {
         FD_CLR(client->fd, &all_rset);
         FD_SET(client->fd, &all_wset);
     }
@@ -382,34 +325,33 @@ static void accept_clients(int listen_fd) {
     }
 }
 
-/* Drain recv() toi EWOULDBLOCK trong 1 luot select() roi xu ly in_buf */
+/* Drain recv() truc tiep vao in_buf toi EWOULDBLOCK trong 1 luot select() */
 static void handle_read(Client *client) {
-    char recv_buf[CHUNK_SIZE];
-    int got_eof = 0;
-
     while (1) {
-        ssize_t bytes_received = recv(client->fd, recv_buf,
-                                      sizeof(recv_buf), 0);
-        if (bytes_received > 0) {
-            if (ensure_buf_cap(&client->in_buf, &client->in_cap,
-                               INBUF_INIT_CAP,
-                               client->in_len + (size_t)bytes_received) < 0) {
+        if (client->in_cap - client->in_len < CHUNK_SIZE) {
+            size_t new_cap = client->in_cap ? client->in_cap * 2 : CHUNK_SIZE;
+            while (new_cap - client->in_len < CHUNK_SIZE) {
+                new_cap *= 2;
+            }
+            char *grown = realloc(client->in_buf, new_cap);
+            if (grown == NULL) {
                 close_client(client);
                 return;
             }
-            memcpy(client->in_buf + client->in_len, recv_buf,
-                   (size_t)bytes_received);
+            client->in_buf = grown;
+            client->in_cap = new_cap;
+        }
+        ssize_t bytes_received = recv(client->fd,
+                                      client->in_buf + client->in_len,
+                                      CHUNK_SIZE, 0);
+        if (bytes_received > 0) {
             client->in_len += (size_t)bytes_received;
             continue;
         }
-        if (bytes_received == 0) {
-            got_eof = 1;
-            break;
-        }
-        if (errno == EINTR) {
+        if (bytes_received < 0 && errno == EINTR) {
             continue;
         }
-        if (is_would_block()) {
+        if (bytes_received < 0 && is_would_block()) {
             break;
         }
         close_client(client);
@@ -418,14 +360,6 @@ static void handle_read(Client *client) {
 
     if (client->in_len > 0) {
         feed_client(client);
-    }
-    if (client->fd >= 0 && got_eof) {
-        /* Con phan hoi chua gui thi doi xa not; rong thi dong ngay */
-        if (client->out_len > client->out_sent) {
-            client->closing = 1;
-        } else {
-            close_client(client);
-        }
     }
 }
 
@@ -454,7 +388,7 @@ static void try_send(Client *client) {
     if (client->in_len > 0) {
         feed_client(client);
     }
-    if (client->fd >= 0 && client->out_len == 0 && !client->closing) {
+    if (client->out_len == 0 && !client->closing) {
         FD_SET(client->fd, &all_rset);
     }
 }
