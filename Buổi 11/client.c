@@ -1,111 +1,243 @@
-/*
- * client.c - TCP client đơn giản để thử nghiệm select_server / poll_server
- *
- * Client cũng dùng select() để theo dõi ĐỒNG THỜI 2 nguồn:
- *   - bàn phím (STDIN_FILENO): người dùng gõ dòng chữ cần gửi
- *   - socket: dữ liệu server gửi về (echo)
- * Nhờ vậy client không bị chặn ở scanf/fgets khi server gửi dữ liệu tới.
- *
- * Biên dịch: gcc -Wall -o client client.c
- * Chạy:      ./client 127.0.0.1 5500
- * Thoát:     gõ Ctrl+D (EOF) hoặc "quit"
- */
+#include "protocol.h"
 
-#include <stdio.h>       /* printf, perror, fprintf */
-#include <stdlib.h>      /* exit, atoi */
-#include <string.h>      /* memset, strncmp */
-#include <unistd.h>      /* close, STDIN_FILENO */
-#include <sys/types.h>
-#include <sys/socket.h>  /* socket, connect, send, recv */
-#include <sys/select.h>  /* select, fd_set, FD_* */
-#include <netinet/in.h>  /* struct sockaddr_in, htons */
-#include <arpa/inet.h>   /* inet_pton */
+#define STR_HEADER_MAX  128
+#define FILE_HEADER_MAX (BUFFER_SIZE + 64)
+#define CHOICE_BUF_SIZE 128
 
-#define BUF_SIZE 1024    /* kích thước bộ đệm gửi/nhận */
+/* Xu ly Che do 1: gui lien tuc cac xau toi khi nhap dong rong hoac gap EOF */
+static void handle_mode_1(int client_socket) {
+    char input_str[BUFFER_SIZE];
 
-int main(int argc, char *argv[])
-{
-    /* ---- 0. Kiểm tra tham số: cần IP và cổng của server ---- */
-    if (argc != 3) {
-        fprintf(stderr, "Usage: %s <server_ip> <port>\n", argv[0]);
-        exit(EXIT_FAILURE);
-    }
+    while (1) {
+        printf("Enter string: ");
+        fflush(stdout);
 
-    /* ---- 1. Tạo socket TCP (IPv4, SOCK_STREAM) ---- */
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) {
-        perror("socket");
-        exit(EXIT_FAILURE);
-    }
-
-    /* ---- 2. Điền địa chỉ server cần kết nối ---- */
-    struct sockaddr_in serv_addr;
-    memset(&serv_addr, 0, sizeof(serv_addr));   /* xóa struct về 0 */
-    serv_addr.sin_family = AF_INET;             /* IPv4 */
-    serv_addr.sin_port   = htons(atoi(argv[2])); /* cổng, đổi sang network byte order */
-    /* inet_pton: đổi chuỗi "a.b.c.d" sang dạng nhị phân; trả về 1 nếu hợp lệ */
-    if (inet_pton(AF_INET, argv[1], &serv_addr.sin_addr) != 1) {
-        fprintf(stderr, "Dia chi IP khong hop le: %s\n", argv[1]);
-        close(sock);
-        exit(EXIT_FAILURE);
-    }
-
-    /* ---- 3. connect(): thực hiện bắt tay 3 bước với server ---- */
-    if (connect(sock, (struct sockaddr *)&serv_addr, sizeof(serv_addr)) < 0) {
-        perror("connect");
-        close(sock);
-        exit(EXIT_FAILURE);
-    }
-    printf("Da ket noi toi %s:%s. Go chu roi Enter de gui (Ctrl+D de thoat)\n",
-           argv[1], argv[2]);
-
-    /* ---- 4. Vòng lặp: chờ đồng thời bàn phím và socket ---- */
-    fd_set rset;
-    char buf[BUF_SIZE];
-    /* nfds của select = fd lớn nhất + 1; stdin = 0 nên socket luôn lớn hơn */
-    int maxfd = sock;
-
-    for (;;) {
-        FD_ZERO(&rset);                  /* xóa rỗng tập fd */
-        FD_SET(STDIN_FILENO, &rset);     /* theo dõi bàn phím */
-        FD_SET(sock, &rset);             /* theo dõi socket */
-
-        /* select() chặn cho tới khi bàn phím HOẶC socket có dữ liệu */
-        if (select(maxfd + 1, &rset, NULL, NULL, NULL) < 0) {
-            perror("select");
+        if (fgets(input_str, sizeof(input_str), stdin) == NULL) {
+            break;
+        }
+        trim_crlf(input_str);
+        size_t input_len = strlen(input_str);
+        if (input_len == 0) {
             break;
         }
 
-        /* ---- 4a. Người dùng vừa gõ dòng chữ => gửi lên server ---- */
-        if (FD_ISSET(STDIN_FILENO, &rset)) {
-            /* fgets đọc 1 dòng (kèm '\n'); trả về NULL khi gặp EOF (Ctrl+D) */
-            if (fgets(buf, sizeof(buf), stdin) == NULL) {
-                printf("EOF, dong ket noi.\n");
-                break;
-            }
-            if (strncmp(buf, "quit", 4) == 0)     /* lệnh thoát */
-                break;
-            /* send(): gửi đúng số byte của chuỗi (không gồm '\0') */
-            if (send(sock, buf, strlen(buf), 0) < 0) {
-                perror("send");
-                break;
-            }
+        /* Dong khung STR <len>\n giup server nhan dien ranh gioi xau tren TCP */
+        char header[STR_HEADER_MAX];
+        snprintf(header, sizeof(header), "STR %zu\n", input_len);
+        if (send_all(client_socket, header, strlen(header)) < 0 ||
+            send_all(client_socket, input_str, input_len) < 0) {
+            printf("Error: Connection lost.\n");
+            break;
         }
 
-        /* ---- 4b. Server gửi dữ liệu về => in ra màn hình ---- */
-        if (FD_ISSET(sock, &rset)) {
-            /* recv(): trả về >0 số byte; 0 = server đóng kết nối; <0 = lỗi */
-            ssize_t n = recv(sock, buf, sizeof(buf) - 1, 0);
-            if (n <= 0) {
-                printf("Server da dong ket noi.\n");
-                break;
-            }
-            buf[n] = '\0';               /* kết thúc chuỗi để in */
-            printf("Echo tu server: %s", buf);
+        char reply_first[BUFFER_SIZE];
+        if (recv_line(client_socket, reply_first, sizeof(reply_first)) <= 0) {
+            printf("Error: Connection lost.\n");
+            break;
+        }
+        if (strncmp(reply_first, ERROR_PREFIX, sizeof(ERROR_PREFIX) - 1) == 0) {
+            printf("%s\n", reply_first);
+            fflush(stdout);
+            continue;
+        }
+
+        char reply_second[BUFFER_SIZE];
+        if (recv_line(client_socket, reply_second,
+                      sizeof(reply_second)) <= 0) {
+            printf("Error: Connection lost.\n");
+            break;
+        }
+
+        char local_md5[MD5_HEX_LEN];
+        char local_letters[MD5_HEX_LEN];
+        char local_digits[MD5_HEX_LEN];
+        md5_hash_string(input_str, local_md5);
+        split_letters_and_digits(local_md5, local_letters, local_digits);
+
+        int is_match = (strcmp(reply_first, local_letters) == 0 &&
+                        strcmp(reply_second, local_digits) == 0);
+        printf("Letters: %s\nDigits : %s\nCheck  : %s\n",
+               reply_first, reply_second, is_match ? "Match" : "Mismatch");
+        fflush(stdout);
+    }
+}
+
+/* Xu ly Che do 2: kiem tra tep cuc bo, gui tung chunk 8KB va doi chieu MD5 */
+static void handle_mode_2(int client_socket) {
+    char path_buf[BUFFER_SIZE];
+
+    printf("Enter file path: ");
+    fflush(stdout);
+    if (fgets(path_buf, sizeof(path_buf), stdin) == NULL) {
+        return;
+    }
+
+    trim_crlf(path_buf);
+    if (strlen(path_buf) == 0) {
+        printf("Empty path, returning to menu.\n");
+        fflush(stdout);
+        return;
+    }
+
+    struct stat file_stat;
+    if (stat(path_buf, &file_stat) != 0) {
+        printf("Error: File '%s' not found.\n", path_buf);
+        fflush(stdout);
+        return;
+    }
+    if (!S_ISREG(file_stat.st_mode)) {
+        printf("Error: '%s' is not a regular file.\n", path_buf);
+        fflush(stdout);
+        return;
+    }
+    if (file_stat.st_size >= MAX_FILE_SIZE) {
+        printf("Error: File size must be less than 10MB.\n");
+        fflush(stdout);
+        return;
+    }
+
+    const char *base_name = extract_basename(path_buf);
+    char local_md5[MD5_HEX_LEN];
+    if (!md5_hash_file(path_buf, local_md5)) {
+        printf("Error: Cannot calculate MD5 of file '%s'.\n", path_buf);
+        fflush(stdout);
+        return;
+    }
+
+    FILE *file_ptr = fopen(path_buf, "rb");
+    if (file_ptr == NULL) {
+        printf("Error: Cannot open file '%s'.\n", path_buf);
+        fflush(stdout);
+        return;
+    }
+
+    char header[FILE_HEADER_MAX];
+    int header_len = snprintf(header, sizeof(header), "FILE %lld %s\n",
+                              (long long)file_stat.st_size, base_name);
+    if (header_len < 0 || (size_t)header_len >= sizeof(header) ||
+        send_all(client_socket, header, (size_t)header_len) < 0) {
+        if (fclose(file_ptr) != 0) {
+            perror("fclose");
+        }
+        printf("Error: Connection lost.\n");
+        return;
+    }
+
+    char chunk_buf[CHUNK_SIZE];
+    size_t bytes_read = 0;
+    int send_failed = 0;
+    while ((bytes_read = fread(chunk_buf, 1,
+                               sizeof(chunk_buf), file_ptr)) > 0) {
+        if (send_all(client_socket, chunk_buf, bytes_read) < 0) {
+            send_failed = 1;
+            break;
+        }
+    }
+    if (fclose(file_ptr) != 0) {
+        perror("fclose");
+    }
+    if (send_failed) {
+        printf("Error: Failed to send file data.\n");
+        return;
+    }
+
+    printf("Sent %lld bytes of file '%s' to server.\n",
+           (long long)file_stat.st_size, base_name);
+    fflush(stdout);
+
+    char server_md5[BUFFER_SIZE];
+    if (recv_line(client_socket, server_md5, sizeof(server_md5)) <= 0) {
+        printf("Error: Connection lost while waiting for MD5.\n");
+        return;
+    }
+    if (strncmp(server_md5, ERROR_PREFIX, sizeof(ERROR_PREFIX) - 1) == 0) {
+        printf("%s\n", server_md5);
+        fflush(stdout);
+        return;
+    }
+
+    printf("MD5: %s\nCheck: %s\n", server_md5,
+           (strcmp(server_md5, local_md5) == 0) ? "Match" : "Mismatch");
+    fflush(stdout);
+}
+
+int main(int argc, char *argv[]) {
+    if (argc != 3) {
+        fprintf(stderr, "Usage: %s IPAddress PortNumber\n", argv[0]);
+        return 1;
+    }
+
+    struct in_addr server_ip;
+    if (!parse_and_validate_ip(argv[1], &server_ip)) {
+        fprintf(stderr, "Error: Invalid IP address '%s'\n", argv[1]);
+        return 1;
+    }
+
+    int server_port = 0;
+    if (!parse_and_validate_port(argv[2], &server_port)) {
+        fprintf(stderr,
+                "Error: Invalid port number '%s' (must be 1 - 65535)\n",
+                argv[2]);
+        return 1;
+    }
+
+    int client_socket = socket(AF_INET, SOCK_STREAM, 0);
+    if (client_socket < 0) {
+        perror("socket");
+        return 1;
+    }
+
+    struct sockaddr_in server_addr;
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(server_port);
+    server_addr.sin_addr = server_ip;
+
+    if (connect(client_socket, (struct sockaddr *)&server_addr,
+                sizeof(server_addr)) < 0) {
+        perror("connect");
+        if (close(client_socket) < 0) {
+            perror("close");
+        }
+        return 1;
+    }
+
+    char choice_buf[CHOICE_BUF_SIZE];
+    int first_menu = 1;
+
+    while (1) {
+        printf("%sMENU\n-----------------------------------\n"
+               "1. Send any string\n2. Send file content\n3. Exit\n"
+               "Your choice: ",
+               first_menu ? "" : "\n");
+        first_menu = 0;
+        fflush(stdout);
+
+        /* Thoat sach khi gap EOF (Ctrl+D hoac redirect input file) */
+        if (fgets(choice_buf, sizeof(choice_buf), stdin) == NULL) {
+            printf("Connection closed. Goodbye!\n");
+            break;
+        }
+
+        trim_crlf(choice_buf);
+        if (strlen(choice_buf) == 0) {
+            continue;
+        }
+        if (strcmp(choice_buf, "1") == 0) {
+            handle_mode_1(client_socket);
+        } else if (strcmp(choice_buf, "2") == 0) {
+            handle_mode_2(client_socket);
+        } else if (strcmp(choice_buf, "3") == 0) {
+            printf("Connection closed. Goodbye!\n");
+            break;
+        } else {
+            printf("Invalid choice. Please choose 1, 2, or 3.\n");
+            fflush(stdout);
         }
     }
 
-    /* ---- 5. Đóng socket, gửi FIN cho server ---- */
-    close(sock);
+    if (close(client_socket) < 0) {
+        perror("close");
+    }
     return 0;
 }
