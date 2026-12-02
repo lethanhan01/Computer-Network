@@ -57,12 +57,46 @@ static int is_would_block(void) {
     return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
+static int is_alphanumeric_buf(const char *buffer, size_t length) {
+    if (length == 0) {
+        return 0;
+    }
+    for (size_t i = 0; i < length; i++) {
+        if (!isalnum((unsigned char)buffer[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void sanitize_filename(const char *raw_name, char *safe_name,
+                              size_t max_len) {
+    const char *base_name = extract_basename(raw_name);
+    size_t write_idx = 0;
+
+    for (size_t i = 0; base_name[i] != '\0' && write_idx + 1 < max_len; i++) {
+        unsigned char ch_val = (unsigned char)base_name[i];
+        int is_safe = isalnum(ch_val) || ch_val == '.' ||
+                      ch_val == '_' || ch_val == '-';
+        if (is_safe) {
+            safe_name[write_idx] = (char)ch_val;
+        } else {
+            safe_name[write_idx] = '_';
+        }
+        write_idx++;
+    }
+    safe_name[write_idx] = '\0';
+    if (safe_name[0] == '\0' || strcmp(safe_name, ".") == 0 ||
+        strcmp(safe_name, "..") == 0) {
+        snprintf(safe_name, max_len, "%s", "file.bin");
+    }
+}
+
 static void close_client(Client *client) {
     if (client->fd < 0) {
         return;
     }
     printf("[%s:%d] Client disconnected.\n", client->ip, client->port);
-    fflush(stdout);
     /* Go fd khoi ca 2 tap select() truoc khi close() de tranh EBADF */
     FD_CLR(client->fd, &all_rset);
     FD_CLR(client->fd, &all_wset);
@@ -96,17 +130,142 @@ static void queue_error_and_close(Client *client, const char *error_msg) {
     client->closing = 1;
 }
 
-static int parse_non_negative_long(const char *text, long *out_value) {
-    if (text == NULL || !isdigit((unsigned char)*text)) {
+static int process_header_state(Client *client, size_t *offset) {
+    size_t avail = client->in_len - *offset;
+    size_t scan_len = MAX_HEADER_LEN;
+    if (avail < MAX_HEADER_LEN) {
+        scan_len = avail;
+    }
+
+    char *newline_ptr = memchr(client->in_buf + *offset, '\n', scan_len);
+    if (newline_ptr == NULL) {
+        if (avail >= MAX_HEADER_LEN) {
+            queue_error_and_close(client, "Error: Header too long");
+        }
         return 0;
     }
-    char *end_ptr = NULL;
-    errno = 0;
-    long parsed_val = strtol(text, &end_ptr, 10);
-    if (errno != 0 || end_ptr == text || *end_ptr != '\0' || parsed_val < 0) {
+
+    char *header_line = client->in_buf + *offset;
+    *offset += (size_t)(newline_ptr - header_line) + 1;
+    *newline_ptr = '\0';
+    trim_crlf(header_line);
+    if (header_line[0] == '\0') {
+        return 1;
+    }
+
+    if (strncmp(header_line, "STR ", CMD_STR_LEN) == 0) {
+        long str_len = 0;
+        if (!parse_long_range(header_line + CMD_STR_LEN,
+                              0, MAX_STR_LEN, &str_len)) {
+            queue_error_and_close(client, "Error: Invalid header");
+            return 0;
+        }
+        /* STR 0 van sang STATE_STR_BODY de bao loi nhung giu ket noi */
+        client->body_need = (size_t)str_len;
+        client->state = STATE_STR_BODY;
+        return 1;
+    }
+
+    if (strncmp(header_line, "FILE ", CMD_FILE_LEN) == 0) {
+        char *size_str = header_line + CMD_FILE_LEN;
+        char *space_ptr = strchr(size_str, ' ');
+        if (space_ptr == NULL || space_ptr == size_str) {
+            queue_error_and_close(client, "Error: Invalid header");
+            return 0;
+        }
+        *space_ptr = '\0';
+        const char *raw_name = space_ptr + 1;
+        if (raw_name[0] == '\0') {
+            queue_error_and_close(client, "Error: Invalid header");
+            return 0;
+        }
+        long file_size = 0;
+        if (!parse_long_range(size_str, 0, MAX_FILE_SIZE - 1, &file_size)) {
+            queue_error_and_close(client, "Error: Invalid header");
+            return 0;
+        }
+
+        char safe_name[SAFE_FILENAME_MAX];
+        sanitize_filename(raw_name, safe_name, sizeof(safe_name));
+        snprintf(client->file_path, sizeof(client->file_path),
+                 "%s/%s_%d_%s", RECEIVED_DIR, client->ip,
+                 client->port, safe_name);
+        client->file_ptr = fopen(client->file_path, "wb");
+        if (client->file_ptr == NULL) {
+            perror("fopen");
+            queue_error_and_close(client, "Error: Cannot create file");
+            return 0;
+        }
+        client->body_need = (size_t)file_size;
+        client->body_got = 0;
+        client->state = STATE_FILE_BODY;
+        return 1;
+    }
+
+    queue_error_and_close(client, "Error: Invalid command");
+    return 0;
+}
+
+static int process_str_body_state(Client *client, size_t *offset) {
+    size_t avail = client->in_len - *offset;
+    if (avail < client->body_need) {
         return 0;
     }
-    *out_value = parsed_val;
+
+    if (is_alphanumeric_buf(client->in_buf + *offset, client->body_need)) {
+        char str_buf[MAX_STR_LEN + 1];
+        char md5_hex[MD5_HEX_LEN];
+        char letters[MD5_HEX_LEN];
+        char digits[MD5_HEX_LEN];
+        memcpy(str_buf, client->in_buf + *offset, client->body_need);
+        str_buf[client->body_need] = '\0';
+        md5_hash_string(str_buf, md5_hex);
+        split_letters_and_digits(md5_hex, letters, digits);
+        queue_line(client, letters);
+        queue_line(client, digits);
+    } else {
+        queue_line(client, ERR_NON_ALPHANUMERIC);
+    }
+    *offset += client->body_need;
+    client->state = STATE_HEADER;
+    return 1;
+}
+
+static int process_file_body_state(Client *client, size_t *offset) {
+    size_t avail = client->in_len - *offset;
+    if (client->body_got < client->body_need) {
+        if (avail == 0) {
+            return 0;
+        }
+        size_t remaining = client->body_need - client->body_got;
+        size_t write_len = remaining;
+        if (avail < remaining) {
+            write_len = avail;
+        }
+        size_t written = fwrite(client->in_buf + *offset, 1, write_len,
+                                client->file_ptr);
+        if (written != write_len) {
+            perror("fwrite");
+            queue_error_and_close(client, "Error: File write failed");
+            return 0;
+        }
+        client->body_got += write_len;
+        *offset += write_len;
+    }
+
+    if (client->body_got < client->body_need) {
+        return 1;
+    }
+
+    fclose(client->file_ptr);
+    client->file_ptr = NULL;
+    char md5_hex[MD5_HEX_LEN];
+    if (!md5_hash_file(client->file_path, md5_hex)) {
+        queue_error_and_close(client, "Error: MD5 failed");
+        return 0;
+    }
+    queue_line(client, md5_hex);
+    client->state = STATE_HEADER;
     return 1;
 }
 
@@ -116,131 +275,23 @@ static void feed_client(Client *client) {
 
     while (client->fd >= 0 && !client->closing &&
            client->out_len - client->out_sent < OUTBUF_BATCH_LIMIT) {
-        size_t avail = client->in_len - offset;
-
+        int keep_going = 0;
         if (client->state == STATE_HEADER) {
-            char *newline_ptr = memchr(client->in_buf + offset, '\n', avail);
-            if (newline_ptr == NULL) {
-                if (avail >= MAX_HEADER_LEN) {
-                    queue_error_and_close(client, "Error: Header too long");
-                }
-                break;
-            }
-            size_t line_len = (size_t)(newline_ptr - (client->in_buf + offset));
-            if (line_len >= MAX_HEADER_LEN) {
-                queue_error_and_close(client, "Error: Header too long");
-                break;
-            }
-            char *header_line = client->in_buf + offset;
-            *newline_ptr = '\0';
-            trim_crlf(header_line);
-            offset += line_len + 1;
-
-            if (header_line[0] == '\0') {
-                continue;
-            }
-            if (strncmp(header_line, "STR ", CMD_STR_LEN) == 0) {
-                long str_len = 0;
-                if (!parse_non_negative_long(header_line + CMD_STR_LEN,
-                                             &str_len) ||
-                    str_len > MAX_STR_LEN) {
-                    queue_error_and_close(client, "Error: Invalid header");
-                    break;
-                }
-                /* STR 0 van sang STATE_STR_BODY de bao loi nhung giu ket noi */
-                client->body_need = (size_t)str_len;
-                client->state = STATE_STR_BODY;
-            } else if (strncmp(header_line, "FILE ", CMD_FILE_LEN) == 0) {
-                char *size_str = header_line + CMD_FILE_LEN;
-                char *space_ptr = strchr(size_str, ' ');
-                long file_size = 0;
-                if (space_ptr == NULL || space_ptr == size_str) {
-                    queue_error_and_close(client, "Error: Invalid header");
-                    break;
-                }
-                *space_ptr = '\0';
-                const char *raw_name = space_ptr + 1;
-                if (!parse_non_negative_long(size_str, &file_size) ||
-                    raw_name[0] == '\0' || file_size >= MAX_FILE_SIZE) {
-                    queue_error_and_close(client, "Error: Invalid header");
-                    break;
-                }
-                char safe_name[SAFE_FILENAME_MAX];
-                sanitize_filename(raw_name, safe_name, sizeof(safe_name));
-                snprintf(client->file_path, sizeof(client->file_path),
-                         "%s/%s_%d_%s", RECEIVED_DIR, client->ip,
-                         client->port, safe_name);
-                client->file_ptr = fopen(client->file_path, "wb");
-                if (client->file_ptr == NULL) {
-                    perror("fopen");
-                    queue_error_and_close(client, "Error: Cannot create file");
-                    break;
-                }
-                client->body_need = (size_t)file_size;
-                client->body_got = 0;
-                client->state = STATE_FILE_BODY;
-            } else {
-                queue_error_and_close(client, "Error: Invalid command");
-                break;
-            }
+            keep_going = process_header_state(client, &offset);
         } else if (client->state == STATE_STR_BODY) {
-            if (avail < client->body_need) {
-                break;
-            }
-            if (is_alphanumeric_buf(client->in_buf + offset,
-                                    client->body_need)) {
-                char str_buf[MAX_STR_LEN + 1];
-                char md5_hex[MD5_HEX_LEN];
-                char letters[MD5_HEX_LEN];
-                char digits[MD5_HEX_LEN];
-                memcpy(str_buf, client->in_buf + offset, client->body_need);
-                str_buf[client->body_need] = '\0';
-                md5_hash_string(str_buf, md5_hex);
-                split_letters_and_digits(md5_hex, letters, digits);
-                queue_line(client, letters);
-                queue_line(client, digits);
-            } else {
-                queue_line(client, ERR_NON_ALPHANUMERIC);
-            }
-            offset += client->body_need;
-            client->state = STATE_HEADER;
+            keep_going = process_str_body_state(client, &offset);
         } else if (client->state == STATE_FILE_BODY) {
-            if (client->body_got < client->body_need) {
-                if (avail == 0) {
-                    break;
-                }
-                size_t remaining = client->body_need - client->body_got;
-                size_t write_len = (avail < remaining) ? avail : remaining;
-                if (fwrite(client->in_buf + offset, 1, write_len,
-                           client->file_ptr) != write_len) {
-                    perror("fwrite");
-                    queue_error_and_close(client, "Error: File write failed");
-                    break;
-                }
-                client->body_got += write_len;
-                offset += write_len;
-            }
-            if (client->body_got == client->body_need) {
-                fclose(client->file_ptr);
-                client->file_ptr = NULL;
-                char md5_hex[MD5_HEX_LEN];
-                if (!md5_hash_file(client->file_path, md5_hex)) {
-                    queue_error_and_close(client, "Error: MD5 failed");
-                    break;
-                }
-                queue_line(client, md5_hex);
-                client->state = STATE_HEADER;
-            }
+            keep_going = process_file_body_state(client, &offset);
+        }
+        if (!keep_going) {
+            break;
         }
     }
 
     if (offset > 0) {
-        if (offset >= client->in_len) {
-            client->in_len = 0;
-        } else {
-            memmove(client->in_buf, client->in_buf + offset,
-                    client->in_len - offset);
-            client->in_len -= offset;
+        client->in_len -= offset;
+        if (client->in_len > 0) {
+            memmove(client->in_buf, client->in_buf + offset, client->in_len);
         }
     }
     /* Con du lieu cho gui thi tam tat doc (backpressure nhu nonblocking_server) */
@@ -256,22 +307,39 @@ static int create_listen_socket(int port) {
         perror("socket");
         return -1;
     }
+    if (listen_fd >= FD_SETSIZE) {
+        fprintf(stderr, "Error: listen socket exceeds FD_SETSIZE\n");
+        close(listen_fd);
+        return -1;
+    }
 
     int opt = 1;
+    if (setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR,
+                   &opt, sizeof(opt)) < 0) {
+        perror("setsockopt");
+        close(listen_fd);
+        return -1;
+    }
+    if (set_nonblocking(listen_fd) < 0) {
+        perror("ioctl FIONBIO");
+        close(listen_fd);
+        return -1;
+    }
+
     struct sockaddr_in serv_addr;
     memset(&serv_addr, 0, sizeof(serv_addr));
     serv_addr.sin_family = AF_INET;
     serv_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    serv_addr.sin_port = htons(port);
+    serv_addr.sin_port = htons((uint16_t)port);
 
-    if (setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR,
-                   &opt, sizeof(opt)) < 0 ||
-        listen_fd >= FD_SETSIZE ||
-        set_nonblocking(listen_fd) < 0 ||
-        bind(listen_fd, (struct sockaddr *)&serv_addr,
-             sizeof(serv_addr)) < 0 ||
-        listen(listen_fd, LISTEN_BACKLOG) < 0) {
-        perror("listen socket setup");
+    if (bind(listen_fd, (struct sockaddr *)&serv_addr,
+             sizeof(serv_addr)) < 0) {
+        perror("bind");
+        close(listen_fd);
+        return -1;
+    }
+    if (listen(listen_fd, LISTEN_BACKLOG) < 0) {
+        perror("listen");
         close(listen_fd);
         return -1;
     }
@@ -282,6 +350,7 @@ static int create_listen_socket(int port) {
 static void accept_clients(int listen_fd) {
     while (1) {
         struct sockaddr_in cli_addr;
+        memset(&cli_addr, 0, sizeof(cli_addr));
         socklen_t cli_len = sizeof(cli_addr);
         int conn_fd = accept(listen_fd, (struct sockaddr *)&cli_addr, &cli_len);
         if (conn_fd < 0) {
@@ -301,8 +370,12 @@ static void accept_clients(int listen_fd) {
                 break;
             }
         }
-        if (slot_idx < 0 || conn_fd >= FD_SETSIZE ||
-            set_nonblocking(conn_fd) < 0) {
+        if (slot_idx < 0 || conn_fd >= FD_SETSIZE) {
+            close(conn_fd);
+            continue;
+        }
+        if (set_nonblocking(conn_fd) < 0) {
+            perror("ioctl FIONBIO");
             close(conn_fd);
             continue;
         }
@@ -321,7 +394,6 @@ static void accept_clients(int listen_fd) {
         }
         printf("[%s:%d] Client connected.\n",
                clients[slot_idx].ip, clients[slot_idx].port);
-        fflush(stdout);
     }
 }
 
@@ -329,7 +401,10 @@ static void accept_clients(int listen_fd) {
 static void handle_read(Client *client) {
     while (1) {
         if (client->in_cap - client->in_len < CHUNK_SIZE) {
-            size_t new_cap = client->in_cap ? client->in_cap * 2 : CHUNK_SIZE;
+            size_t new_cap = CHUNK_SIZE;
+            if (client->in_cap > 0) {
+                new_cap = client->in_cap * 2;
+            }
             while (new_cap - client->in_len < CHUNK_SIZE) {
                 new_cap *= 2;
             }
@@ -399,22 +474,18 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
-    int port = 0;
-    if (!parse_and_validate_port(argv[1], &port)) {
-        fprintf(stderr, "Error: Invalid port '%s' (1 - 65535)\n", argv[1]);
+    long port = 0;
+    if (!parse_long_range(argv[1], MIN_PORT, MAX_PORT, &port)) {
+        fprintf(stderr, "Usage: %s PortNumber [IdleSec]\n", argv[0]);
         return EXIT_FAILURE;
     }
 
-    int idle_sec = DEFAULT_IDLE_SEC;
+    long idle_sec = DEFAULT_IDLE_SEC;
     if (argc == 3) {
-        long parsed_idle = 0;
-        if (!parse_non_negative_long(argv[2], &parsed_idle) ||
-            parsed_idle < MIN_IDLE_SEC || parsed_idle > MAX_IDLE_SEC) {
-            fprintf(stderr, "Error: Invalid IdleSec '%s' (1 - 3600)\n",
-                    argv[2]);
+        if (!parse_long_range(argv[2], MIN_IDLE_SEC, MAX_IDLE_SEC, &idle_sec)) {
+            fprintf(stderr, "Usage: %s PortNumber [IdleSec]\n", argv[0]);
             return EXIT_FAILURE;
         }
-        idle_sec = (int)parsed_idle;
     }
 
     /* Bo qua SIGPIPE de server khong chet khi client dong dot ngot */
@@ -422,16 +493,19 @@ int main(int argc, char *argv[]) {
         perror("signal");
         return EXIT_FAILURE;
     }
-    if (mkdir(RECEIVED_DIR, PERM_DIR) < 0 && errno != EEXIST) {
-        perror("mkdir");
-        return EXIT_FAILURE;
+    if (mkdir(RECEIVED_DIR, PERM_DIR) < 0) {
+        if (errno != EEXIST) {
+            perror("mkdir");
+            return EXIT_FAILURE;
+        }
     }
 
-    int listen_fd = create_listen_socket(port);
+    int listen_fd = create_listen_socket((int)port);
     if (listen_fd < 0) {
         return EXIT_FAILURE;
     }
 
+    setvbuf(stdout, NULL, _IOLBF, 0);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         clients[i].fd = -1;
     }
@@ -441,16 +515,18 @@ int main(int argc, char *argv[]) {
     max_fd = listen_fd;
     max_idx = -1;
 
-    printf("Server listening on port %d (idle timeout %ds)...\n",
+    printf("Server listening on port %ld (idle timeout %lds)...\n",
            port, idle_sec);
-    fflush(stdout);
 
-    int timed_out = 0;
-    for (;;) {
+    int exit_code = EXIT_SUCCESS;
+    while (1) {
         fd_set rset = all_rset;
         fd_set wset = all_wset;
         /* Dat lai timeval moi vong vi select() tren Linux sua doi struct nay */
-        struct timeval timeout_val = { idle_sec, 0 };
+        struct timeval timeout_val;
+        memset(&timeout_val, 0, sizeof(timeout_val));
+        timeout_val.tv_sec = idle_sec;
+        timeout_val.tv_usec = 0;
 
         int nready = select(max_fd + 1, &rset, &wset, NULL, &timeout_val);
         if (nready < 0) {
@@ -458,16 +534,17 @@ int main(int argc, char *argv[]) {
                 continue;
             }
             perror("select");
+            exit_code = EXIT_FAILURE;
             break;
         }
         if (nready == 0) {
-            timed_out = 1;
             break;
         }
 
         if (FD_ISSET(listen_fd, &rset)) {
             accept_clients(listen_fd);
-            if (--nready <= 0) {
+            nready--;
+            if (nready <= 0) {
                 continue;
             }
         }
@@ -478,12 +555,14 @@ int main(int argc, char *argv[]) {
             }
             if (FD_ISSET(client_fd, &rset)) {
                 handle_read(&clients[i]);
-                if (--nready <= 0) {
+                nready--;
+                if (nready <= 0) {
                     break;
                 }
             } else if (FD_ISSET(client_fd, &wset)) {
                 try_send(&clients[i]);
-                if (--nready <= 0) {
+                nready--;
+                if (nready <= 0) {
                     break;
                 }
             }
@@ -496,10 +575,8 @@ int main(int argc, char *argv[]) {
     if (close(listen_fd) < 0) {
         perror("close");
     }
-    if (timed_out) {
+    if (exit_code == EXIT_SUCCESS) {
         printf("Server idle timeout.\n");
-        fflush(stdout);
-        return EXIT_SUCCESS;
     }
-    return EXIT_FAILURE;
+    return exit_code;
 }

@@ -48,7 +48,8 @@ int s, c, n;
 
 ```c
 // Chuẩn kiểm tra và khởi tạo socket:
-if ((listenSocket = socket(AF_INET, SOCK_STREAM, 0)) == -1) {
+listenSocket = socket(AF_INET, SOCK_STREAM, 0);
+if (listenSocket == -1) {
     perror("socket");
     return EXIT_FAILURE;
 }
@@ -66,6 +67,56 @@ if (bind(listenSocket, (struct sockaddr *)&serverAddress, sizeof(serverAddress))
     perror("bind");
     close(listenSocket);
     return EXIT_FAILURE;
+}
+```
+
+### 2.1. Cú pháp C tường minh & Luồng logic tự nhiên
+
+- **Tách từng lời gọi có side-effect:** mỗi system call, hàm I/O hoặc hàm phân tích cú pháp gọi trên dòng riêng và kiểm tra lỗi ngay sau đó với `perror("<tên_hàm>")` cụ thể; không gộp nhiều lời gọi có side-effect vào chung một `if (... || ...)`.
+- **Giữ biểu thức điều kiện và chỉ số thuần đọc:** không nhét phép gán (`=`) hoặc tăng/giảm (`++`, `--`) vào trong `if`/`while` hay chỉ số mảng (`a[i++]`); luôn tách thành dòng lệnh riêng rõ ràng.
+- **Chỉ dùng cú pháp C cơ bản, nhất quán:**
+  - Mọi rẽ nhánh viết bằng `if`/`else`; không dùng toán tử ba ngôi `?:` và không dùng `goto`.
+  - Vòng lặp vô hạn viết thống nhất là `while (1)` (không dùng `for (;;)`).
+  - Khởi tạo `struct` bằng `memset(&s, 0, sizeof(s))` rồi gán từng trường rõ tên; không khởi tạo kiểu vị trí `{ a, b }`.
+  - Không dùng toán tử phẩy `,` để ghép nhiều câu lệnh, không viết macro trick khó đọc.
+- **Luồng điều khiển tuần tự, dễ theo dõi:** ưu tiên kiểm tra điều kiện lỗi và thoát sớm (`return`/`continue`/`break`) để tránh lồng nhiều tầng `if`/`else`, tránh phủ định kép, và tách hàm phụ khi một hàm xử lý quá nhiều nhánh hoặc trạng thái.
+
+```c
+// Nên dùng:
+struct timeval timeoutVal;
+memset(&timeoutVal, 0, sizeof(timeoutVal));
+timeoutVal.tv_sec = idleSec;
+timeoutVal.tv_usec = 0;
+
+while (1) {
+    size_t bytesRead = fread(chunkBuf, 1, sizeof(chunkBuf), filePtr);
+    if (bytesRead == 0) {
+        break;
+    }
+    if (sendAll(clientSocket, chunkBuf, bytesRead) < 0) {
+        sendFailed = 1;
+        break;
+    }
+}
+
+size_t writeLen = remaining;
+if (avail < remaining) {
+    writeLen = avail;
+}
+
+// Không nên dùng:
+struct timeval timeoutVal = { idleSec, 0 };
+for (;;) {
+    while ((bytesRead = fread(chunkBuf, 1, sizeof(chunkBuf), filePtr)) > 0) {
+        if (setsockopt(...) < 0 || bind(...) < 0 || listen(...) < 0) {
+            perror("setup");
+        }
+    }
+}
+size_t writeLen = (avail < remaining) ? avail : remaining;
+safeName[writeIdx++] = isSafe ? (char)chVal : '_';
+if (--nready <= 0) {
+    break;
 }
 ```
 
